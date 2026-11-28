@@ -281,6 +281,7 @@ export function registerBotAdminSessionRoutes(router: any, deps: { db: Db }) {
   router.get('/api/users', requireRight(db, 'users_read'), (req: Request, res: Response) => {
     const role = String(req.query.role || '').trim();
     const query = String(req.query.q || '').trim();
+    const deletedParam = String(req.query.deleted || '').trim().toLowerCase();
     let { page, limit, offset } = parsePaginationQuery(req);
     const options: Unchecked = { offset, limit };
     if (role === 'employee' || role === 'customer') {
@@ -290,6 +291,11 @@ export function registerBotAdminSessionRoutes(router: any, deps: { db: Db }) {
       options.query = query;
     }
     if (req.query.sort) options.sort = req.query.sort;
+    if (deletedParam === 'only' || deletedParam === 'all' || deletedParam === 'active') {
+      options.deleted = deletedParam;
+    } else {
+      options.deleted = 'active';
+    }
     let result = listBotUsers(db, options);
     const totalPages = Math.max(1, Math.ceil(result.total / limit) || 1);
     if (page > totalPages) {

@@ -53,6 +53,7 @@ export type BotUser = {
   job_title?: string | null;
   description?: string | null;
   schedule?: WeekSchedule | null;
+  deleted_at?: string | null;
 };
 
 export type AiGroupTopic = {
@@ -460,9 +461,14 @@ export type Order = {
   client_phone?: string;
   additional_phone?: string;
   employee_name?: string;
+  employee_phone?: string | null;
+  telegram_id?: number | null;
   payment_provider?: string;
   payment_provider_label?: string;
   ticket_id?: number;
+  payment_page_url?: string | null;
+  payment_link_expired?: boolean | null;
+  payme_receipt_created_at?: number | null;
 };
 
 export type OrderLog = {

@@ -8,13 +8,25 @@ import path from 'path';
 import http from 'http';
 import express from 'express';
 import crypto from 'crypto';
-import { openDb, createOrder, getOrderById, listOrders, markOrderPaid } from '../src/db/partners-db';
+import {
+  openDb,
+  createOrder,
+  getOrderById,
+  listOrders,
+  markOrderPaid,
+  setOrderPaymeReceiptId,
+} from '../src/db/partners-db';
 import { createEmployeeUser, linkEmployeeTelegram, getUserRights, migrateBotUsersSchema } from '../src/db/bot-users-db';
 import { createBotAdminRouter } from '../src/admin/bot-admin';
 import { createDashboardLoginToken } from '../src/admin/dashboard-login-tokens';
 import { createAccount, getAccount } from '../src/db/accounts';
 import { listAccountPayments } from '../src/db/account-payments';
 import { createPaymentType, listPaymentTypes } from '../src/db/payment-types';
+import {
+  PRODUCT_TYPE,
+  activateTechnicalSupportFromOrder,
+  getSubscriptionOrderByExternalId,
+} from '../src/db/technical-support';
 
 function makeTempDbPath() {
   return path.join(
@@ -612,5 +624,207 @@ describe('admin orders API', () => {
     });
     assert.equal(duplicate.claimed, false);
     assert.equal(getAccount(db, paymeType!.account_id)!.value, paymeBefore + 31000);
+  });
+
+  it('lists payment_page_url and payment_link_expired for pending orders', async () => {
+    const pending = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: 1001,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234567',
+      amount: 12000,
+    });
+    const cookie = await loginPassword();
+    const list = await request(server, 'GET', '/bot-admin/api/orders?status=pending', {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(list.statusCode, 200);
+    const body = JSON.parse(list.body);
+    const row = body.orders.find((item?: any) => item.id === pending!.id);
+    assert.ok(row);
+    assert.match(String(row.payment_page_url || ''), /order_id=/);
+    assert.equal(row.payment_link_expired, true);
+  });
+
+  it('regenerates expired payment links and rejects fresh ones', async () => {
+    const actor = await loginEmployee({
+      orders_read: 1,
+      regenerate_order_payment_link: 1,
+    });
+    const order = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: actor.telegramId,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234568',
+      amount: 13000,
+      paymentProvider: 'payme',
+    });
+
+    const denied = await loginEmployee({ orders_read: 1 });
+    const forbidden = await request(
+      server,
+      'POST',
+      `/bot-admin/api/orders/${order!.id}/regenerate-payment-link`,
+      { headers: { Cookie: denied.cookie } }
+    );
+    assert.equal(forbidden.statusCode, 403);
+
+    // Missing receipt counts as expired; without direct Payme links the share URL is the page URL.
+    const regenerated = await request(
+      server,
+      'POST',
+      `/bot-admin/api/orders/${order!.id}/regenerate-payment-link`,
+      { headers: { Cookie: actor.cookie } }
+    );
+    assert.equal(regenerated.statusCode, 200);
+    const regenBody = JSON.parse(regenerated.body);
+    assert.match(String(regenBody.payment_page_url || ''), new RegExp(order!.id));
+    assert.equal(regenBody.payment_link_expired, false);
+
+    setOrderPaymeReceiptId(db, order!.id, 'receipt-fresh-1', Date.now());
+    const fresh = await request(
+      server,
+      'POST',
+      `/bot-admin/api/orders/${order!.id}/regenerate-payment-link`,
+      { headers: { Cookie: actor.cookie } }
+    );
+    assert.equal(fresh.statusCode, 409);
+
+    setOrderPaymeReceiptId(db, order!.id, 'receipt-stale-1', Date.now() - 20_000_000);
+    const stale = await request(
+      server,
+      'POST',
+      `/bot-admin/api/orders/${order!.id}/regenerate-payment-link`,
+      { headers: { Cookie: actor.cookie } }
+    );
+    assert.equal(stale.statusCode, 200);
+    assert.equal(getOrderById(db, order!.id)!.payme_receipt_id, null);
+  });
+
+  it('reverses paid and paid_cash orders to pending with ledger and TS undo', async () => {
+    const actor = await loginEmployee({
+      orders_read: 1,
+      reverse_order_payment: 1,
+      mark_paid_cash: 1,
+    });
+    const cashType = listPaymentTypes(db).find((item?: any) => item.code === 'cash');
+    assert.ok(cashType?.account_id);
+    const cashBefore = getAccount(db, cashType!.account_id)!.value;
+
+    const cashOrder = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: actor.telegramId,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234569',
+      amount: 18000,
+      metadata: JSON.stringify({ product_type: PRODUCT_TYPE, months: 1, amount: 18000 }),
+    });
+    const paidCash = await request(
+      server,
+      'POST',
+      `/bot-admin/api/orders/${cashOrder!.id}/paid-cash`,
+      { headers: { Cookie: actor.cookie }, body: { payment_type_id: cashType!.id } }
+    );
+    assert.equal(paidCash.statusCode, 200);
+    assert.ok(getSubscriptionOrderByExternalId(db, cashOrder!.id));
+
+    const reverseCash = await request(
+      server,
+      'POST',
+      `/bot-admin/api/orders/${cashOrder!.id}/reverse-payment`,
+      { headers: { Cookie: actor.cookie } }
+    );
+    assert.equal(reverseCash.statusCode, 200);
+    const cashAfter = getOrderById(db, cashOrder!.id);
+    assert.equal(cashAfter!.status, 'pending');
+    assert.equal(cashAfter!.paid_at, null);
+    assert.equal(cashAfter!.payme_receipt_id, null);
+    assert.equal(getAccount(db, cashType!.account_id)!.value, cashBefore);
+    assert.equal(
+      listAccountPayments(db).filter((item?: any) => item.order_id === cashOrder!.id).length,
+      0
+    );
+    const cashSub = getSubscriptionOrderByExternalId(db, cashOrder!.id);
+    assert.ok(cashSub?.cancelled_at);
+
+    const paymeType = listPaymentTypes(db).find((item?: any) => item.code === 'payme');
+    assert.ok(paymeType?.account_id);
+    const paymeBefore = getAccount(db, paymeType!.account_id)!.value;
+    const paymeOrder = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: actor.telegramId,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234570',
+      amount: 22000,
+      paymentProvider: 'payme',
+      metadata: JSON.stringify({ product_type: PRODUCT_TYPE, months: 1, amount: 22000 }),
+    });
+    setOrderPaymeReceiptId(db, paymeOrder!.id, 'receipt-paid-reverse', Date.now());
+    markOrderPaid(db, paymeOrder!.id, { provider: 'payme', transactionId: 'payme-reverse-1' });
+    activateTechnicalSupportFromOrder(db, getOrderById(db, paymeOrder!.id), {
+      paidAt: getOrderById(db, paymeOrder!.id)!.paid_at,
+    });
+    assert.equal(getAccount(db, paymeType!.account_id)!.value, paymeBefore + 22000);
+
+    const denied = await loginEmployee({ orders_read: 1 });
+    const forbidden = await request(
+      server,
+      'POST',
+      `/bot-admin/api/orders/${paymeOrder!.id}/reverse-payment`,
+      { headers: { Cookie: denied.cookie } }
+    );
+    assert.equal(forbidden.statusCode, 403);
+
+    const reversePayme = await request(
+      server,
+      'POST',
+      `/bot-admin/api/orders/${paymeOrder!.id}/reverse-payment`,
+      { headers: { Cookie: actor.cookie } }
+    );
+    assert.equal(reversePayme.statusCode, 200);
+    const paymeAfter = getOrderById(db, paymeOrder!.id);
+    assert.equal(paymeAfter!.status, 'pending');
+    assert.equal(paymeAfter!.payme_receipt_id, null);
+    assert.equal(paymeAfter!.payment_transaction_id, null);
+    assert.equal(getAccount(db, paymeType!.account_id)!.value, paymeBefore);
+    assert.ok(getSubscriptionOrderByExternalId(db, paymeOrder!.id)?.cancelled_at);
+  });
+
+  it('changes order employee for any status', async () => {
+    const actor = await loginEmployee({
+      orders_read: 1,
+      change_order_employee: 1,
+    });
+    const other = await loginEmployee({ orders_read: 1 });
+    const order = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: actor.telegramId,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234571',
+      amount: 9000,
+      status: 'paid',
+      paymentProvider: 'payme',
+    });
+
+    const denied = await loginEmployee({ orders_read: 1 });
+    const forbidden = await request(
+      server,
+      'POST',
+      `/bot-admin/api/orders/${order!.id}/change-employee`,
+      { headers: { Cookie: denied.cookie }, body: { telegram_id: other.telegramId } }
+    );
+    assert.equal(forbidden.statusCode, 403);
+
+    const changed = await request(
+      server,
+      'POST',
+      `/bot-admin/api/orders/${order!.id}/change-employee`,
+      { headers: { Cookie: actor.cookie }, body: { telegram_id: other.telegramId } }
+    );
+    assert.equal(changed.statusCode, 200);
+    const body = JSON.parse(changed.body);
+    assert.equal(body.order.telegram_id, other.telegramId);
+    assert.equal(getOrderById(db, order!.id)!.telegram_id, other.telegramId);
+    assert.equal(getOrderById(db, order!.id)!.bot_user_phone, other.employee.phone);
   });
 });

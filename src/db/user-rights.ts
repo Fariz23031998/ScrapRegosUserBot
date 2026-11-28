@@ -46,6 +46,18 @@ const RIGHTS = {
     column: 'renotify_order',
     label: 'Повторно уведомлять о заказах',
   },
+  regenerate_order_payment_link: {
+    column: 'regenerate_order_payment_link',
+    label: 'Админ: заказы — обновлять ссылку оплаты',
+  },
+  reverse_order_payment: {
+    column: 'reverse_order_payment',
+    label: 'Админ: заказы — возвращать в неоплаченные',
+  },
+  change_order_employee: {
+    column: 'change_order_employee',
+    label: 'Админ: заказы — менять сотрудника',
+  },
   users_read: {
     column: 'users_read',
     label: 'Админ: пользователи — просмотр',
@@ -283,6 +295,9 @@ const ADMIN_PERMISSION_KEYS = [
   'delete_cash_order',
   'mark_paid_cash',
   'renotify_order',
+  'regenerate_order_payment_link',
+  'reverse_order_payment',
+  'change_order_employee',
   'tickets_read',
   'tickets_create',
   'tickets_edit',

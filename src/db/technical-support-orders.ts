@@ -466,6 +466,7 @@ export {
   computeEndsAt,
   getActiveTechnicalSupportSubscription,
   getTechnicalSupportStatusByPhone,
+  getSubscriptionOrderByExternalId,
   activateTechnicalSupportFromOrder,
   createManualTechnicalSupportSubscription,
   getTechnicalSupportSubscriptionById,

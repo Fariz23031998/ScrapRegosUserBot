@@ -2,7 +2,7 @@ import type { Unchecked } from '../types/unchecked';
 import type { Db } from '../types/db';
 import type { Request, Response } from 'express';
 import express from 'express';
-import { createEmployeeUser, updateEmployeeUser, convertCustomerToEmployee, deleteEmployeeUser, getBotUserById, getEmployeeWithRights, setBotUserRegosLink, clearBotUserRegosLink, listEmployeeUsers } from '../db/bot-users-db';
+import { createEmployeeUser, updateEmployeeUser, convertCustomerToEmployee, deleteEmployeeUser, restoreEmployeeUser, getBotUserById, getEmployeeWithRights, setBotUserRegosLink, clearBotUserRegosLink, listEmployeeUsers } from '../db/bot-users-db';
 import { buildAuditDetails } from '../db/admin-audit-logs';
 import { requireRight } from './bot-admin-auth';
 import { RegosCrmError, fetchAllUsers, mapRegosUserSummary, matchPhoneToRegosUser, planRegosLinksByPhone } from '../integrations/regos-crm';
@@ -422,6 +422,7 @@ export function registerBotAdminUserRoutes(router: any, deps: { db: Db }) {
       const userId = Number(req.params.id);
       const existing = getEmployeeWithRights(db, userId) || getBotUserById(db, userId);
       deleteEmployeeUser(db, userId);
+      const after = getEmployeeWithRights(db, userId) || getBotUserById(db, userId);
       auditAdminChange(db, req, {
         entityType: 'user',
         entityId: userId,
@@ -429,7 +430,7 @@ export function registerBotAdminUserRoutes(router: any, deps: { db: Db }) {
         summary: `Удалён сотрудник #${userId}${existing?.phone ? ` (${existing.phone})` : ''}`,
         details: buildAuditDetails({
           before: snapshotUserForAudit(existing),
-          after: null,
+          after: snapshotUserForAudit(after),
         }),
       });
       return res.json({ ok: true });
@@ -439,6 +440,31 @@ export function registerBotAdminUserRoutes(router: any, deps: { db: Db }) {
       }
       console.error('Delete employee error:', error);
       return res.status(500).json({ message: 'Не удалось удалить пользователя.' });
+    }
+  });
+
+  router.post('/api/users/:id/restore', requireRight(db, 'users_delete'), (req: Request, res: Response) => {
+    try {
+      const userId = Number(req.params.id);
+      const existing = getEmployeeWithRights(db, userId) || getBotUserById(db, userId);
+      const restored = restoreEmployeeUser(db, userId);
+      auditAdminChange(db, req, {
+        entityType: 'user',
+        entityId: userId,
+        action: 'restore',
+        summary: `Восстановлен сотрудник #${userId}${existing?.phone ? ` (${existing.phone})` : ''}`,
+        details: buildAuditDetails({
+          before: snapshotUserForAudit(existing),
+          after: snapshotUserForAudit(restored),
+        }),
+      });
+      return res.json({ ok: true, user: mapUserResponse(restored) });
+    } catch (error: any) {
+      if (error.message === 'NOT_FOUND') {
+        return res.status(404).json({ message: 'Пользователь не найден.' });
+      }
+      console.error('Restore employee error:', error);
+      return res.status(500).json({ message: 'Не удалось восстановить пользователя.' });
     }
   });
 

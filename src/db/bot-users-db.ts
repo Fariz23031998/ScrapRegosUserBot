@@ -24,6 +24,7 @@ export {
   updateEmployeeUser,
   convertCustomerToEmployee,
   deleteEmployeeUser,
+  restoreEmployeeUser,
   listBotUsers,
   listEmployeeUsers,
   getEmployeeWithRights,
@@ -35,5 +36,7 @@ export {
   deletePendingOrder,
   deletePaidCashOrder,
   markPendingOrderPaidCash,
+  revertOrderToPending,
+  updateOrderEmployee,
   getEarningsRows,
 } from './bot-users-orders';

@@ -81,7 +81,7 @@ function normalizeEmployeeId(db: Db, value?: any, errorCode?: any) {
   const userId = normalizeOptionalId(value);
   if (userId == null) return null;
   const user = getBotUserById(db, userId);
-  if (!user || user.role !== 'employee') throw new Error(errorCode);
+  if (!user || user.role !== 'employee' || user.deleted_at) throw new Error(errorCode);
   return user.id;
 }
 

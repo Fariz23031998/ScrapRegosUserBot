@@ -159,6 +159,17 @@ function ensureEmployeeProfileColumns(db: Db) {
   }
 }
 
+function ensureSoftDeleteColumn(db: Db) {
+  if (!tableExists(db, 'bot_users')) return;
+  if (!columnExists(db, 'bot_users', 'deleted_at')) {
+    db.exec('ALTER TABLE bot_users ADD COLUMN deleted_at TEXT');
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_bot_users_deleted_at
+    ON bot_users(deleted_at)
+  `);
+}
+
 function presentBotUser(user?: any) {
   if (!user) return user;
   return { ...user, schedule: parseSchedule(user.schedule) };
@@ -173,13 +184,16 @@ function finishBotUsersMigration(db: Db) {
   ensureAdminCredentialColumns(db);
   ensureRegosLinkColumns(db);
   ensureEmployeeProfileColumns(db);
+  ensureSoftDeleteColumn(db);
   ensureUserRightsTable(db);
   seedMissingEmployeeRights(db);
 }
 
 function seedMissingEmployeeRights(db: Db) {
   const vipManagerPhone = process.env.VIP_MANAGER_PHONE?.trim() || null;
-  const employees = db.prepare("SELECT id, phone FROM bot_users WHERE role = 'employee'").all();
+  const employees = db
+    .prepare("SELECT id, phone FROM bot_users WHERE role = 'employee' AND deleted_at IS NULL")
+    .all();
   for (const employee of employees) {
     const existing = db.prepare('SELECT user_id FROM user_rights WHERE user_id = ?').get(employee.id);
     if (existing) continue;
@@ -194,6 +208,7 @@ function migrateBotUsersSchema(db: Db) {
     ensureAdminCredentialColumns(db);
     ensureRegosLinkColumns(db);
     ensureEmployeeProfileColumns(db);
+    ensureSoftDeleteColumn(db);
     ensureUserRightsTable(db);
     if (tableExists(db, 'bot_users_new')) {
       db.exec('DROP TABLE bot_users_new');
@@ -224,7 +239,8 @@ function migrateBotUsersSchema(db: Db) {
         regos_full_name TEXT,
         regos_client_id INTEGER,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        linked_at TEXT
+        linked_at TEXT,
+        deleted_at TEXT
       );
     `);
     finishBotUsersMigration(db);
@@ -306,6 +322,7 @@ function migrateBotUsersSchema(db: Db) {
   ensureAdminCredentialColumns(db);
   ensureRegosLinkColumns(db);
   ensureEmployeeProfileColumns(db);
+  ensureSoftDeleteColumn(db);
   ensureUserRightsTable(db);
 
   const employees = db.prepare("SELECT id, phone FROM bot_users WHERE role = 'employee'").all();
@@ -323,5 +340,6 @@ export {
   presentBotUser,
   ensureEmployeeProfileColumns,
   ensureRegosLinkColumns,
+  ensureSoftDeleteColumn,
   migrateBotUsersSchema,
 };

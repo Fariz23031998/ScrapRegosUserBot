@@ -189,6 +189,7 @@ export function mapUserResponse(user?: any) {
     regos_login: user.regos_login || null,
     regos_full_name: user.regos_full_name || null,
     rights: user.rights,
+    deleted_at: user.deleted_at || null,
   };
 }
 
@@ -208,6 +209,7 @@ export function snapshotUserForAudit(user?: any): Unchecked | null {
     regos_login: user.regos_login || null,
     regos_full_name: user.regos_full_name || null,
     rights: user.rights || null,
+    deleted_at: user.deleted_at || null,
   };
 }
 
@@ -412,6 +414,20 @@ export function isPaidOrderStatus(status?: any) {
 
 export function mapAdminOrderRow(order?: any) {
   const paymentProvider = isPaidOrderStatus(order.status) ? order.payment_provider ?? null : null;
+  const isPending = order.status === 'pending';
+  let paymentPageUrl: string | null = null;
+  let paymentLinkExpired: boolean | null = null;
+  let paymeReceiptCreatedAt: number | null = null;
+
+  if (isPending) {
+    const { formatPaymentShareUrl } = require('../payments/payments-api') as typeof import('../payments/payments-api');
+    const { isReceiptStale } = require('../payments/payme-receipts') as typeof import('../payments/payme-receipts');
+    paymentPageUrl = formatPaymentShareUrl(order);
+    paymeReceiptCreatedAt =
+      order.payme_receipt_created_at != null ? Number(order.payme_receipt_created_at) || null : null;
+    paymentLinkExpired = !order.payme_receipt_id || isReceiptStale(order);
+  }
+
   return {
     id: order.id,
     status: order.status,
@@ -429,6 +445,10 @@ export function mapAdminOrderRow(order?: any) {
     ticket_id: order.ticket_id ?? null,
     created_at: order.created_at,
     paid_at: order.paid_at ?? null,
+    telegram_id: order.telegram_id ?? null,
+    payment_page_url: paymentPageUrl,
+    payment_link_expired: paymentLinkExpired,
+    payme_receipt_created_at: paymeReceiptCreatedAt,
   };
 }
 

@@ -11,8 +11,7 @@ import SummaryBar from "../components/SummaryBar";
 import { PeriodFilterButton, TicketPeriodModal } from "../components/TicketPeriodModal";
 import { COMPACT_LAYOUT_QUERY, useMediaQuery } from "../hooks/useMediaQuery";
 import { useStickyOffsetVar } from "../hooks/useStickyOffsetVar";
-import { useUiPreferences } from "../hooks/useUiPreferences";
-import { datetimeLocalToUnix, formatCallDuration, getTicketPeriodDefaults } from "../lib/ticket-display";
+import { datetimeLocalToUnix, formatCallDuration, getTodayPeriodDefaults } from "../lib/ticket-display";
 import { formatAmount } from "../lib/utils";
 
 const FILTERS_STORAGE_KEY = "bot-admin.rating.filters";
@@ -25,8 +24,8 @@ type RatingFilters = {
   duplicateInterval: string;
 };
 
-function defaultFilters(periodDays?: number): RatingFilters {
-  const period = getTicketPeriodDefaults(periodDays);
+function defaultFilters(): RatingFilters {
+  const period = getTodayPeriodDefaults();
   return {
     dateFrom: period.from,
     dateTo: period.to,
@@ -36,8 +35,8 @@ function defaultFilters(periodDays?: number): RatingFilters {
   };
 }
 
-function loadFilters(periodDays?: number): RatingFilters {
-  const base = defaultFilters(periodDays);
+function loadFilters(): RatingFilters {
+  const base = defaultFilters();
   try {
     const raw = localStorage.getItem(FILTERS_STORAGE_KEY);
     if (!raw) return base;
@@ -54,8 +53,6 @@ function loadFilters(periodDays?: number): RatingFilters {
             : base.minDuration,
       duplicateInterval:
         typeof parsed.duplicateInterval === "string" ? parsed.duplicateInterval : base.duplicateInterval,
-      dateFrom: typeof parsed.dateFrom === "string" ? parsed.dateFrom : base.dateFrom,
-      dateTo: typeof parsed.dateTo === "string" ? parsed.dateTo : base.dateTo,
     };
   } catch {
     return base;
@@ -67,8 +64,6 @@ function saveFilters(filters: RatingFilters) {
     localStorage.setItem(
       FILTERS_STORAGE_KEY,
       JSON.stringify({
-        dateFrom: filters.dateFrom,
-        dateTo: filters.dateTo,
         withoutDuplicates: filters.withoutDuplicates,
         minimumCallDuration: filters.minDuration,
         duplicateInterval: filters.duplicateInterval,
@@ -79,8 +74,8 @@ function saveFilters(filters: RatingFilters) {
   }
 }
 
-function filtersHaveAdvancedValues(filters: RatingFilters, periodDays?: number) {
-  const defaults = defaultFilters(periodDays);
+function filtersHaveAdvancedValues(filters: RatingFilters) {
+  const defaults = defaultFilters();
   return (
     filters.dateFrom !== defaults.dateFrom ||
     filters.dateTo !== defaults.dateTo ||
@@ -185,9 +180,8 @@ export default function RatingPage() {
   const compact = useMediaQuery(COMPACT_LAYOUT_QUERY);
   const stickyHeadRef = useRef<HTMLDivElement>(null);
   useStickyOffsetVar(stickyHeadRef);
-  const { ticketPeriodDays } = useUiPreferences();
-  const [filters, setFilters] = useState(() => loadFilters(ticketPeriodDays));
-  const [appliedFilters, setAppliedFilters] = useState(() => loadFilters(ticketPeriodDays));
+  const [filters, setFilters] = useState(() => loadFilters());
+  const [appliedFilters, setAppliedFilters] = useState(() => loadFilters());
   const [filtersModalOpen, setFiltersModalOpen] = useState(false);
   const [periodOpen, setPeriodOpen] = useState(false);
 
@@ -203,7 +197,7 @@ export default function RatingPage() {
   const summary = ratingQuery.data?.summary ?? null;
   const employees = ratingQuery.data?.employees || [];
   const summaryPending = ratingQuery.isFetching && !summary;
-  const filtersActive = filtersHaveAdvancedValues(appliedFilters, ticketPeriodDays);
+  const filtersActive = filtersHaveAdvancedValues(appliedFilters);
 
   const columns = useMemo<ColumnDef<TicketRatingEmployee>[]>(
     () => [
@@ -352,7 +346,7 @@ export default function RatingPage() {
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => setFilters(defaultFilters(ticketPeriodDays))}
+              onClick={() => setFilters(defaultFilters())}
             >
               Сбросить
             </button>

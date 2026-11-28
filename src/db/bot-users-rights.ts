@@ -17,6 +17,9 @@ const DEFAULT_RIGHTS = {
   open_admin_dashboard: 0,
   create_technical_support: 0,
   renotify_order: 0,
+  regenerate_order_payment_link: 0,
+  reverse_order_payment: 0,
+  change_order_employee: 0,
   users_read: 0,
   users_create: 0,
   users_edit: 0,
@@ -86,6 +89,9 @@ const ADMIN_RIGHTS_COLUMNS = [
   'logs_read',
   'orders_read',
   'orders_manage',
+  'regenerate_order_payment_link',
+  'reverse_order_payment',
+  'change_order_employee',
   'tickets_read',
   'tickets_create',
   'tickets_edit',
@@ -179,7 +185,9 @@ function findEmployeeByAdminLogin(db: Db, login?: any) {
   if (!normalized) return null;
   return (
     db
-      .prepare("SELECT * FROM bot_users WHERE role = 'employee' AND lower(admin_login) = lower(?)")
+      .prepare(
+        "SELECT * FROM bot_users WHERE role = 'employee' AND deleted_at IS NULL AND lower(admin_login) = lower(?)"
+      )
       .get(normalized) ?? null
   );
 }

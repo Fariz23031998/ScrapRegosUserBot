@@ -1,7 +1,12 @@
 import type { Db } from '../types/db';
 import { getOrderById } from '../db/partners-db';
 import { formatClickUrl, isClickPaymentEnabled } from './click';
-import { getOrCreatePaymeCheckoutUrl, syncPaymeReceiptStatus } from './payme-receipts';
+import { getPaymeCheckoutBase } from './payme';
+import {
+  formatReceiptCheckoutUrl,
+  getOrCreatePaymeCheckoutUrl,
+  syncPaymeReceiptStatus,
+} from './payme-receipts';
 
 function getPublicBaseUrl() {
   const raw = String(process.env.PUBLIC_BASE_URL || '')
@@ -23,6 +28,58 @@ function formatPaymentPageUrl(orderId?: any) {
   const base = getPublicBaseUrl();
   if (!base || !orderId) return null;
   return `${base}/pay?order_id=${encodeURIComponent(orderId)}`;
+}
+
+function isDirectPaymeLinksEnabled() {
+  return process.env.ENABLE_DIRECT_PAYME_LINKS === '1' && !isClickPaymentEnabled();
+}
+
+function isPaymeCheckoutUrl(url?: any) {
+  const value = String(url || '').trim();
+  if (!value) return false;
+  const base = getPaymeCheckoutBase();
+  return value === base || value.startsWith(`${base}/`);
+}
+
+function paymentShareLinkLabel(url?: any) {
+  return isPaymeCheckoutUrl(url) ? 'Оплатить' : 'Страница оплаты';
+}
+
+/**
+ * Sync display helper for unpaid-order lists.
+ * Reuses an existing Payme receipt when direct links are enabled; never creates receipts.
+ */
+function formatPaymentShareUrl(order?: any) {
+  if (!order?.id) return null;
+  if (isDirectPaymeLinksEnabled() && order.payme_receipt_id) {
+    return formatReceiptCheckoutUrl(order.payme_receipt_id);
+  }
+  return formatPaymentPageUrl(order.id);
+}
+
+/**
+ * Resolve the URL to send in SMS / Telegram / admin responses.
+ * When ENABLE_DIRECT_PAYME_LINKS=1 and Click is off, creates (or reuses) a Payme receipt.
+ * Falls back to the intermediate /pay page on Payme API failure.
+ */
+async function resolvePaymentShareUrl(db: Db, order?: any) {
+  if (!order?.id) return null;
+
+  if (!isDirectPaymeLinksEnabled()) {
+    return formatPaymentPageUrl(order.id);
+  }
+
+  try {
+    const url = await getOrCreatePaymeCheckoutUrl(db, order);
+    if (url) return url;
+  } catch (error: any) {
+    console.error(
+      `Direct Payme share URL failed for order ${order.id}, falling back to payment page:`,
+      error.message || error
+    );
+  }
+
+  return formatPaymentPageUrl(order.id);
 }
 
 function formatTicketAdminUrl(ticketId?: any) {
@@ -106,7 +163,7 @@ async function getPaymentOptionsForOrder(db: Db, orderId?: any) {
       created_at: order.created_at,
       paid_at: order.paid_at,
     },
-    payment_page_url: formatPaymentPageUrl(order.id),
+    payment_page_url: await resolvePaymentShareUrl(db, order),
     payments,
   };
 }
@@ -120,6 +177,11 @@ export {
   getPublicBaseUrl,
   isOrderId,
   formatPaymentPageUrl,
+  formatPaymentShareUrl,
+  resolvePaymentShareUrl,
+  isDirectPaymeLinksEnabled,
+  isPaymeCheckoutUrl,
+  paymentShareLinkLabel,
   formatTicketAdminUrl,
   getDefaultPaymentProvider,
   getPaymentOptionsForOrder,

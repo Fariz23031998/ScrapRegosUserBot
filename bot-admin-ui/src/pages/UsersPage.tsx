@@ -1,6 +1,6 @@
 import { ColumnDef } from "@tanstack/react-table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Trash2, UserPlus } from "lucide-react";
+import { Pencil, RotateCcw, Trash2, UserPlus } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import {
   createUser,
@@ -10,6 +10,7 @@ import {
   listUsers,
   promoteUser,
   regosAutoLink,
+  restoreUser,
   updateUser,
 } from "../api/admin";
 import EntityCards from "../components/EntityCards";
@@ -67,6 +68,7 @@ export default function UsersPage() {
   const queryClient = useQueryClient();
   const compact = useMediaQuery(COMPACT_LAYOUT_QUERY);
   const [role, setRole] = useState<"employee" | "customer">("employee");
+  const [showDeleted, setShowDeleted] = useState(false);
   const [search, setSearch] = useState("");
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [selectedUser, setSelectedUser] = useState<BotUser | null>(null);
@@ -74,12 +76,22 @@ export default function UsersPage() {
   const [modalError, setModalError] = useState("");
   const [scheduleDays, setScheduleDays] = useState<ScheduleEditorDay[]>(() => scheduleToEditorDays(null));
 
+  const deletedFilter = role === "employee" && showDeleted ? "only" : "active";
+
   const rightsQuery = useQuery({ queryKey: ["rights-meta"], queryFn: getRightsMeta });
   const regosQuery = useQuery({ queryKey: ["regos-users"], queryFn: listRegosUsers, enabled: modalMode != null });
   const { sort, onSortingChange } = useServerTableSort();
   const usersQuery = usePagedInfiniteQuery({
-    queryKey: ["users", role, search, sort],
-    queryFn: (page, pageSize) => listUsers({ role, page, limit: pageSize, q: search || undefined, sort: sort || undefined }),
+    queryKey: ["users", role, search, sort, deletedFilter],
+    queryFn: (page, pageSize) =>
+      listUsers({
+        role,
+        page,
+        limit: pageSize,
+        q: search || undefined,
+        sort: sort || undefined,
+        deleted: deletedFilter,
+      }),
     getItems: (data) => data.users || [],
     getItemId: (user) => user.id,
     keepPrevious: true,
@@ -116,6 +128,12 @@ export default function UsersPage() {
 
   const deleteMutation = useMutation({
     mutationFn: deleteUser,
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["users"] }),
+    onError: (error: Error) => pushToast({ message: error.message, tone: "error" }),
+  });
+
+  const restoreMutation = useMutation({
+    mutationFn: restoreUser,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["users"] }),
     onError: (error: Error) => pushToast({ message: error.message, tone: "error" }),
   });
@@ -186,35 +204,54 @@ export default function UsersPage() {
         id: "actions",
         header: "",
         enableSorting: false,
-        cell: ({ row }) => (
-          <div className="cell-actions">
-            {hasPermission("users_edit") ? (
-              <button
-                type="button"
-                className="btn-secondary btn-icon btn-sm"
-                aria-label="Изменить"
-                title="Изменить"
-                onClick={() => openModal("edit", row.original)}
-              >
-                <Pencil size={15} aria-hidden="true" />
-              </button>
-            ) : null}
-            {hasPermission("users_delete") ? (
-              <button
-                type="button"
-                className="btn-danger btn-icon btn-sm"
-                aria-label="Удалить"
-                title="Удалить"
-                onClick={() => void handleDelete(row.original.id)}
-              >
-                <Trash2 size={15} aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
-        ),
+        cell: ({ row }) => {
+          const deleted = Boolean(row.original.deleted_at);
+          return (
+            <div className="cell-actions">
+              {deleted ? (
+                hasPermission("users_delete") ? (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-icon btn-sm"
+                    aria-label="Восстановить"
+                    title="Восстановить"
+                    onClick={() => void handleRestore(row.original.id)}
+                  >
+                    <RotateCcw size={15} aria-hidden="true" />
+                  </button>
+                ) : null
+              ) : (
+                <>
+                  {hasPermission("users_edit") ? (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-icon btn-sm"
+                      aria-label="Изменить"
+                      title="Изменить"
+                      onClick={() => openModal("edit", row.original)}
+                    >
+                      <Pencil size={15} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  {hasPermission("users_delete") ? (
+                    <button
+                      type="button"
+                      className="btn-danger btn-icon btn-sm"
+                      aria-label="Удалить"
+                      title="Удалить"
+                      onClick={() => void handleDelete(row.original.id)}
+                    >
+                      <Trash2 size={15} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </>
+              )}
+            </div>
+          );
+        },
       },
     ],
-    [hasPermission, rightsMeta, dateTimeFormat],
+    [hasPermission, rightsMeta],
   );
 
   const customerColumns = useMemo<ColumnDef<BotUser>[]>(
@@ -275,6 +312,20 @@ export default function UsersPage() {
   async function handleDelete(id: number) {
     const ok = await confirm({ message: "Удалить сотрудника?", variant: "danger", confirmLabel: "Удалить" });
     if (ok) deleteMutation.mutate(id);
+  }
+
+  async function handleRestore(id: number) {
+    const ok = await confirm({
+      message: "Восстановить сотрудника?",
+      variant: "default",
+      confirmLabel: "Восстановить",
+    });
+    if (ok) restoreMutation.mutate(id);
+  }
+
+  function setUsersRole(next: "employee" | "customer") {
+    setRole(next);
+    if (next !== "employee") setShowDeleted(false);
   }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -341,6 +392,19 @@ export default function UsersPage() {
         </button>
       ) : null;
     }
+    if (user.deleted_at) {
+      return hasPermission("users_delete") ? (
+        <button
+          type="button"
+          className="btn-secondary btn-icon btn-sm"
+          aria-label="Восстановить"
+          title="Восстановить"
+          onClick={() => void handleRestore(user.id)}
+        >
+          <RotateCcw size={15} aria-hidden="true" />
+        </button>
+      ) : null;
+    }
     return (
       <>
         {hasPermission("users_edit") ? (
@@ -377,21 +441,31 @@ export default function UsersPage() {
             <button
               type="button"
               className={`role-tab${role === "employee" ? " role-tab--active" : ""}`}
-              onClick={() => setRole("employee")}
+              onClick={() => setUsersRole("employee")}
             >
               Сотрудники
             </button>
             <button
               type="button"
               className={`role-tab${role === "customer" ? " role-tab--active" : ""}`}
-              onClick={() => setRole("customer")}
+              onClick={() => setUsersRole("customer")}
             >
               Клиенты
             </button>
           </div>
         </div>
         <div className="card-toolbar-right">
-          {role === "employee" && hasPermission("users_edit") ? (
+          {role === "employee" ? (
+            <button
+              type="button"
+              className={showDeleted ? "btn-primary" : "btn-secondary"}
+              aria-pressed={showDeleted}
+              onClick={() => setShowDeleted((value) => !value)}
+            >
+              Удалённые
+            </button>
+          ) : null}
+          {role === "employee" && !showDeleted && hasPermission("users_edit") ? (
             <button
               type="button"
               className="btn-secondary"
@@ -401,7 +475,7 @@ export default function UsersPage() {
               Сопоставить с REGOS
             </button>
           ) : null}
-          {role === "employee" && hasPermission("users_create") ? (
+          {role === "employee" && !showDeleted && hasPermission("users_create") ? (
             <button type="button" className="btn-primary" onClick={() => openModal("create")}>
               + Создать сотрудника
             </button>
@@ -420,7 +494,13 @@ export default function UsersPage() {
           <EntityCards
             items={users}
             isLoading={usersQuery.isPending}
-            emptyMessage={search ? "Ничего не найдено." : "Пользователей пока нет."}
+            emptyMessage={
+              search
+                ? "Ничего не найдено."
+                : showDeleted
+                  ? "Удалённых сотрудников нет."
+                  : "Пользователей пока нет."
+            }
             getKey={(user) => String(user.id)}
             getTitle={(user) => userDisplayName(user)}
             getSubtitle={(user) => user.phone || "—"}
@@ -448,6 +528,9 @@ export default function UsersPage() {
                         return `${active.length} права`;
                       })(),
                     },
+                    ...(user.deleted_at
+                      ? [{ label: "Удалён", value: formatDateTime(user.deleted_at) }]
+                      : []),
                   ]
                 : [
                     {
@@ -461,7 +544,7 @@ export default function UsersPage() {
           />
         ) : (
           <SimpleTable
-            tableKey={`bot-admin.users.${role}`}
+            tableKey={`bot-admin.users.${role}${showDeleted ? ".deleted" : ""}`}
             data={users}
             columns={role === "employee" ? employeeColumns : customerColumns}
             isLoading={usersQuery.isPending}
@@ -469,7 +552,13 @@ export default function UsersPage() {
             manualSorting
             onSortingChange={onSortingChange}
             serverSideSearch
-            emptyMessage={search ? "Ничего не найдено." : "Пользователей пока нет."}
+            emptyMessage={
+              search
+                ? "Ничего не найдено."
+                : showDeleted
+                  ? "Удалённых сотрудников нет."
+                  : "Пользователей пока нет."
+            }
             getRowId={(row) => String(row.id)}
           />
         )}

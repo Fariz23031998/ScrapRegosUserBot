@@ -1,6 +1,15 @@
 import { ColumnDef } from "@tanstack/react-table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Banknote, Bell, Trash2, type LucideIcon } from "lucide-react";
+import {
+  Banknote,
+  Bell,
+  Copy,
+  RefreshCw,
+  Trash2,
+  Undo2,
+  UserRoundPen,
+  type LucideIcon,
+} from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -8,11 +17,14 @@ import {
   deleteOrder,
   listOrderEmployees,
   listOrders,
+  regenerateOrderPaymentLink,
   renotifyOrder,
+  reverseOrderPayment,
 } from "../api/admin";
 import EntityCards from "../components/EntityCards";
 import InfiniteScrollSentinel from "../components/InfiniteScrollSentinel";
 import ListFiltersChrome from "../components/ListFiltersChrome";
+import OrderChangeEmployeeModal from "../components/OrderChangeEmployeeModal";
 import OrderManualPaymentModal from "../components/OrderManualPaymentModal";
 import SimpleTable from "../components/SimpleTable";
 import SummaryBar from "../components/SummaryBar";
@@ -134,6 +146,28 @@ function orderPaymentLabel(order: Order): string {
   return order.payment_provider_label || order.payment_provider || "";
 }
 
+function PaymentLinkCell({ order }: { order: Order }) {
+  const url = order.payment_page_url;
+  if (order.status !== "pending" || !url) return <>{"—"}</>;
+  return (
+    <div className="cell-actions" style={{ flexWrap: "wrap", justifyContent: "flex-start" }}>
+      <a href={url} target="_blank" rel="noopener noreferrer" title={url}>
+        Открыть
+      </a>
+      <button
+        type="button"
+        className="btn-secondary btn-icon btn-sm"
+        aria-label="Копировать ссылку"
+        title="Копировать ссылку"
+        onClick={() => void navigator.clipboard?.writeText(url)}
+      >
+        <Copy size={14} aria-hidden="true" />
+      </button>
+      {order.payment_link_expired ? <span className="badge badge--warn">истекла</span> : null}
+    </div>
+  );
+}
+
 function OrderFilterFields({
   filters,
   setFilters,
@@ -231,14 +265,29 @@ function orderActionButtons(
     if (hasPermission("renotify_order")) {
       actions.push({ key: "renotify", label: "Уведомить", icon: Bell });
     }
+    if (order.payment_link_expired && hasPermission("regenerate_order_payment_link")) {
+      actions.push({ key: "regenerate-link", label: "Обновить ссылку", icon: RefreshCw });
+    }
     if (hasPermission("mark_paid_cash")) {
       actions.push({ key: "paid-cash", label: "Ручная оплата", icon: Banknote });
     }
     if (hasPermission("delete_unpaid_order")) {
       actions.push({ key: "delete", label: "Удалить", className: "btn-danger", icon: Trash2 });
     }
-  } else if (order.status === "paid_cash" && hasPermission("delete_cash_order")) {
-    actions.push({ key: "delete-cash", label: "Удалить", className: "btn-danger", icon: Trash2 });
+  } else if (isOrderPaid(order)) {
+    if (hasPermission("reverse_order_payment")) {
+      actions.push({
+        key: "reverse-payment",
+        label: "Вернуть в неоплаченные",
+        icon: Undo2,
+      });
+    }
+    if (order.status === "paid_cash" && hasPermission("delete_cash_order")) {
+      actions.push({ key: "delete-cash", label: "Удалить", className: "btn-danger", icon: Trash2 });
+    }
+  }
+  if (hasPermission("change_order_employee")) {
+    actions.push({ key: "change-employee", label: "Сменить сотрудника", icon: UserRoundPen });
   }
   if (!actions.length) return null;
   return actions.map((a) => {
@@ -270,6 +319,7 @@ export default function OrdersPage() {
   const [appliedFilters, setAppliedFilters] = useState(bootstrap);
   const [filtersModalOpen, setFiltersModalOpen] = useState(false);
   const [manualPaymentOrder, setManualPaymentOrder] = useState<Order | null>(null);
+  const [changeEmployeeOrder, setChangeEmployeeOrder] = useState<Order | null>(null);
 
   const employeesQuery = useQuery({
     queryKey: ["order-employees"],
@@ -304,6 +354,8 @@ export default function OrdersPage() {
       if (action === "delete") return deleteOrder(id);
       if (action === "delete-cash") return deleteCashOrder(id);
       if (action === "renotify") return renotifyOrder(id);
+      if (action === "regenerate-link") return regenerateOrderPaymentLink(id);
+      if (action === "reverse-payment") return reverseOrderPayment(id);
       throw new Error("Unknown action");
     },
     onSuccess: invalidate,
@@ -315,10 +367,18 @@ export default function OrdersPage() {
       setManualPaymentOrder(order);
       return;
     }
+    if (action === "change-employee") {
+      const order = ordersQuery.items.find((item) => item.id === id) || null;
+      setChangeEmployeeOrder(order);
+      return;
+    }
     const messages: Record<string, string> = {
       delete: "Удалить неоплаченный заказ?",
       "delete-cash": "Удалить заказ, оплаченный вручную?",
       renotify: "Повторно отправить уведомление?",
+      "regenerate-link": "Создать новую ссылку оплаты? Текущая истекла.",
+      "reverse-payment":
+        "Вернуть заказ в неоплаченные? Локальный статус, проводки и ТП будут отменены. Возврат средств в Payme/CLICK выполняется вручную.",
     };
     const ok = await confirm({ message: messages[action] || "Продолжить?" });
     if (ok) actionMutation.mutate({ action, id });
@@ -375,6 +435,12 @@ export default function OrdersPage() {
         accessorFn: (row) => orderPaymentLabel(row),
       },
       {
+        id: "payment_link",
+        header: "Ссылка",
+        enableSorting: false,
+        cell: ({ row }) => <PaymentLinkCell order={row.original} />,
+      },
+      {
         id: "ticket",
         header: "Тикет",
         accessorFn: (row) => row.ticket_id ?? null,
@@ -416,6 +482,16 @@ export default function OrdersPage() {
         onClose={() => setManualPaymentOrder(null)}
         onSaved={() => {
           setManualPaymentOrder(null);
+          invalidate();
+        }}
+      />
+      <OrderChangeEmployeeModal
+        open={Boolean(changeEmployeeOrder)}
+        order={changeEmployeeOrder}
+        employees={employees}
+        onClose={() => setChangeEmployeeOrder(null)}
+        onSaved={() => {
+          setChangeEmployeeOrder(null);
           invalidate();
         }}
       />
@@ -491,6 +567,14 @@ export default function OrdersPage() {
               {
                 label: "Оплата",
                 value: orderPaymentLabel(order),
+              },
+              {
+                label: "Ссылка",
+                value: order.status === "pending" && order.payment_page_url ? (
+                  <PaymentLinkCell order={order} />
+                ) : (
+                  "—"
+                ),
               },
               {
                 label: "Тикет",

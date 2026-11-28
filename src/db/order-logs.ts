@@ -173,6 +173,8 @@ const ACTION_LABELS = {
   deleted: 'Удалён',
   paid: 'Оплачен',
   paid_cash: 'Оплачен наличными',
+  reverted: 'Возвращён в неоплаченные',
+  employee_changed: 'Сменён сотрудник',
   sms_sent: 'SMS отправлено',
   sms_failed: 'SMS ошибка',
 };

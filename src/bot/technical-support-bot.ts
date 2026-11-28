@@ -7,7 +7,11 @@ import { hasRight } from '../db/user-rights';
 import { createOrder, getBotUsersByPhone } from '../db/partners-db';
 import { PRODUCT_TYPE, listTechnicalSupportPrices, getTechnicalSupportPrice } from '../db/technical-support';
 import { formatClickUrlSafe } from '../payments/click';
-import { formatPaymentPageUrl, getDefaultPaymentProvider } from '../payments/payments-api';
+import {
+  getDefaultPaymentProvider,
+  paymentShareLinkLabel,
+  resolvePaymentShareUrl,
+} from '../payments/payments-api';
 import { enqueueOrderPaymentSms } from '../sms/sms-queue';
 import { answerCallbackQuerySafe, onCallbackQuery, sendChatActionSafe } from './telegram-safe';
 import { enrichOrderParties, formatOrderPartyLines } from './order-parties';
@@ -117,15 +121,14 @@ function formatOrderPaymentMessage(order?: any, paymentPageUrl?: any, paymentUrl
     field('💳', 'Сумма', `${order.amount} UZS`),
     '',
     href
-      ? `🔗 ${link(href, paymentPageUrl ? 'Страница оплаты' : 'Ссылка для оплаты')}`
+      ? `🔗 ${link(href, paymentPageUrl ? paymentShareLinkLabel(paymentPageUrl) : 'Ссылка для оплаты')}`
       : '⚠️ Ссылка на оплату недоступна: задайте PUBLIC_BASE_URL.',
   ]
     .filter(Boolean)
     .join('\n');
 }
 
-function formatCustomerCreatedOrderMessage(order?: any, months?: any) {
-  const paymentPageUrl = formatPaymentPageUrl(order.id);
+function formatCustomerCreatedOrderMessage(order?: any, months?: any, paymentPageUrl?: any) {
   return [
     `🆕 ${bold('Создана ссылка для оплаты техподдержки.')}`,
     field('🆔', 'ID', order.id),
@@ -136,14 +139,21 @@ function formatCustomerCreatedOrderMessage(order?: any, months?: any) {
     field('💳', 'Сумма', `${order.amount} ${order.currency || 'UZS'}`),
     '',
     paymentPageUrl
-      ? `🔗 ${link(paymentPageUrl, 'Страница оплаты')}`
+      ? `🔗 ${link(paymentPageUrl, paymentShareLinkLabel(paymentPageUrl))}`
       : 'Ссылка на оплату доступна после открытия заказа.',
   ]
     .filter(Boolean)
     .join('\n');
 }
 
-async function notifyCustomersAboutOrder(bot: TelegramBot, db: Db, botUser?: any, order?: any, months?: any) {
+async function notifyCustomersAboutOrder(
+  bot: TelegramBot,
+  db: Db,
+  botUser?: any,
+  order?: any,
+  months?: any,
+  paymentPageUrl?: any
+) {
   const candidates = [getBotUsersByPhone(db, order.client_phone)];
   const byTelegramId: Map<any, any> = new Map();
   for (const group of candidates) {
@@ -154,7 +164,7 @@ async function notifyCustomersAboutOrder(bot: TelegramBot, db: Db, botUser?: any
   }
   if (byTelegramId.size === 0) return;
 
-  const text = formatCustomerCreatedOrderMessage(order, months);
+  const text = formatCustomerCreatedOrderMessage(order, months, paymentPageUrl);
   for (const user of byTelegramId.values()) {
     try {
       await bot.sendMessage(user.telegram_id, text, withHtml());
@@ -166,7 +176,7 @@ async function notifyCustomersAboutOrder(bot: TelegramBot, db: Db, botUser?: any
   }
 }
 
-function createSupportOrder(db: Db, botUser?: any, draft?: any, months?: any, amount?: any) {
+async function createSupportOrder(db: Db, botUser?: any, draft?: any, months?: any, amount?: any) {
   const id = crypto.randomUUID();
   const metadata = JSON.stringify({
     product_type: PRODUCT_TYPE,
@@ -188,7 +198,7 @@ function createSupportOrder(db: Db, botUser?: any, draft?: any, months?: any, am
   });
   const detailedOrder = enrichOrderParties(db, order);
   const paymentUrl = formatClickUrlSafe(detailedOrder.id, detailedOrder.amount);
-  const paymentPageUrl = formatPaymentPageUrl(order!.id);
+  const paymentPageUrl = await resolvePaymentShareUrl(db, detailedOrder);
   return { order: detailedOrder, paymentUrl, paymentPageUrl };
 }
 
@@ -231,10 +241,17 @@ async function completeTechnicalSupportPurchase(
   const price = getTechnicalSupportPrice(db, months);
   if (!price || !price.configured) return null;
 
-  const created = createSupportOrder(db, botUser, draft, price.months, price.amount);
+  const created = await createSupportOrder(db, botUser, draft, price.months, price.amount);
   if (bot) {
     try {
-      await notifyCustomersAboutOrder(bot, db, botUser, created.order, price.months);
+      await notifyCustomersAboutOrder(
+        bot,
+        db,
+        botUser,
+        created.order,
+        price.months,
+        created.paymentPageUrl
+      );
     } catch (err: any) {
       console.error('[tech-support] Customer Bot API notify failed:', err.message);
     }

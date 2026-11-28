@@ -17,6 +17,7 @@ var regosUsers: any[] = [];
 var regosUsersLoaded = false;
 var modalMode = 'create';
 var activeRole = 'employee';
+var showDeletedUsers = false;
 var searchQuery = '';
 var currentPage = 1;
 var pageLimit = 25;
@@ -34,6 +35,7 @@ var phoneInput = userForm.elements.phone;
 var regosSelect = (document.getElementById('regos-user-select') as any);
 var regosMatchBtn = (document.getElementById('regos-match-btn') as any);
 var regosAutoLinkBtn = (document.getElementById('regos-auto-link-btn') as any);
+var showDeletedUsersBtn = (document.getElementById('show-deleted-users-btn') as any);
 var searchInput = (document.getElementById('user-search') as any);
 var searchClearBtn = (document.getElementById('search-clear') as any);
 var searchBox = (document.getElementById('search-box') as any);
@@ -48,7 +50,9 @@ function renderUsersTable() {
     const emptyMessage = searchQuery
       ? 'Ничего не найдено. Попробуйте другой запрос.'
       : isEmployeeView
-        ? 'Сотрудников пока нет. Нажмите «Создать сотрудника».'
+        ? showDeletedUsers
+          ? 'Удалённых сотрудников нет.'
+          : 'Сотрудников пока нет. Нажмите «Создать сотрудника».'
         : 'Клиентов пока нет. Они появятся после регистрации в боте.';
     wrap.innerHTML = `<p class="empty-state">${emptyMessage}</p>`;
     return;
@@ -91,14 +95,20 @@ function renderUsersTable() {
             <td>
               <div class="row-actions">
                 ${
-                  canEditUsers()
-                    ? '<button type="button" class="btn btn-secondary btn-sm" data-action="edit">Изменить</button>'
-                    : ''
-                }
+                  user.deleted_at
+                    ? canDeleteUsers()
+                      ? '<button type="button" class="btn btn-secondary btn-sm" data-action="restore">Восстановить</button>'
+                      : ''
+                    : `${
+                        canEditUsers()
+                          ? '<button type="button" class="btn btn-secondary btn-sm" data-action="edit">Изменить</button>'
+                          : ''
+                      }
                 ${
                   canDeleteUsers()
                     ? '<button type="button" class="btn btn-danger btn-sm" data-action="delete">Удалить</button>'
                     : ''
+                }`
                 }
               </div>
             </td>
@@ -238,6 +248,17 @@ function closeModal() {
   document.body.classList.remove('modal-open');
 }
 
+function syncUsersToolbar() {
+  const isEmployee = activeRole === 'employee';
+  showDeletedUsersBtn.hidden = !isEmployee;
+  showDeletedUsersBtn.classList.toggle('btn-primary', showDeletedUsers);
+  showDeletedUsersBtn.classList.toggle('btn-secondary', !showDeletedUsers);
+  showDeletedUsersBtn.setAttribute('aria-pressed', showDeletedUsers ? 'true' : 'false');
+  (document.getElementById('create-user-btn') as any).hidden =
+    !isEmployee || showDeletedUsers || !canCreateUsers();
+  regosAutoLinkBtn.hidden = !isEmployee || showDeletedUsers || !canEditUsers();
+}
+
 async function loadUsers() {
   const wrap = (document.getElementById('users-table-wrap') as any);
   wrap.innerHTML = renderLoadingState();
@@ -249,12 +270,16 @@ async function loadUsers() {
   if (searchQuery) {
     params.set('q', searchQuery);
   }
+  if (activeRole === 'employee') {
+    params.set('deleted', showDeletedUsers ? 'only' : 'active');
+  }
   const data = await api(`/bot-admin/api/users?${params.toString()}`);
   users = data.users || [];
   totalUsers = data.total ?? users.length;
   currentPage = data.page ?? currentPage;
   pageLimit = data.limit ?? pageLimit;
   updateSearchBoxUi(searchInput, searchClearBtn, searchBox, searchQuery);
+  syncUsersToolbar();
   renderUsersTable();
   renderUsersPagination();
 }
@@ -262,13 +287,13 @@ async function loadUsers() {
 function setActiveRole(role: any) {
   activeRole = role;
   currentPage = 1;
+  if (role !== 'employee') showDeletedUsers = false;
   document.querySelectorAll('.role-tab').forEach((tab: any) => {
     const isActive = tab.dataset.role === role;
     tab.classList.toggle('role-tab--active', isActive);
     tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
   });
-  (document.getElementById('create-user-btn') as any).hidden = role !== 'employee' || !canCreateUsers();
-  regosAutoLinkBtn.hidden = role !== 'employee' || !canEditUsers();
+  syncUsersToolbar();
   loadUsers().catch((error: any) => window.alert(error.message));
 }
 
@@ -278,8 +303,7 @@ async function init() {
     redirectIfMissingUsersHome: true,
   });
   sessionPermissions = session.permissions || {};
-  (document.getElementById('create-user-btn') as any).hidden = activeRole !== 'employee' || !canCreateUsers();
-  regosAutoLinkBtn.hidden = activeRole !== 'employee' || !canEditUsers();
+  syncUsersToolbar();
   const meta = await api('/bot-admin/rights-meta');
   rightsMeta.push(...(meta.rights || []));
   await loadUsers();
@@ -431,7 +455,27 @@ userForm.addEventListener('submit', async (event: any) => {
       window.alert(error.message);
       setButtonLoading(button, false);
     }
+    return;
   }
+
+  if (action === 'restore') {
+    if (!window.confirm('Восстановить сотрудника?')) return;
+    setButtonLoading(button, true);
+    try {
+      await api(`/bot-admin/api/users/${userId}/restore`, { method: 'POST' });
+      await loadUsers();
+    } catch (error: any) {
+      window.alert(error.message);
+      setButtonLoading(button, false);
+    }
+  }
+});
+
+showDeletedUsersBtn.addEventListener('click', () => {
+  showDeletedUsers = !showDeletedUsers;
+  currentPage = 1;
+  syncUsersToolbar();
+  loadUsers().catch((error: any) => window.alert(error.message));
 });
 
 document.addEventListener('keydown', (event: any) => {

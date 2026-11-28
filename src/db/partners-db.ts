@@ -3,7 +3,7 @@ import type { Db } from '../types/db';
 import { logOrderEvent } from './order-logs';
 import { creditOrderByPaymentProvider } from './order-account-credits';
 import { resolveListOrderBy } from './list-sort';
-import { getBotUser, getBotUserByTelegramId, getBotUserById, getEmployeeByPhone, findUserByPhone, getBotUsersByPhone, linkEmployeeTelegram, registerCustomer, createEmployeeUser, updateEmployeeUser, deleteEmployeeUser, listEmployeeUsers, getEmployeeWithRights, getUserRights, upsertUserRights, countBotUsers, isLinkedEmployee, getAllUnpaidOrders, deletePendingOrder, deletePaidCashOrder, markPendingOrderPaidCash, getEarningsRows } from './bot-users-db';
+import { getBotUser, getBotUserByTelegramId, getBotUserById, getEmployeeByPhone, findUserByPhone, getBotUsersByPhone, linkEmployeeTelegram, registerCustomer, createEmployeeUser, updateEmployeeUser, deleteEmployeeUser, restoreEmployeeUser, listEmployeeUsers, getEmployeeWithRights, getUserRights, upsertUserRights, countBotUsers, isLinkedEmployee, getAllUnpaidOrders, deletePendingOrder, deletePaidCashOrder, markPendingOrderPaidCash, revertOrderToPending, updateOrderEmployee, getEarningsRows } from './bot-users-db';
 import { partnerFromApiRow, partnerAccountFromApiRow, licenseFromApiRow, vcr1PartnerFromApiRow, vcr1LicenseFromApiRow, partnerFromTableRow, partnerAccountFromTableRow, licenseFromTableRow, rposClientFromRow, rposAccountFromRow } from '../live/mappers';
 
 function createOrder(
@@ -530,6 +530,7 @@ export {
   createEmployeeUser,
   updateEmployeeUser,
   deleteEmployeeUser,
+  restoreEmployeeUser,
   listEmployeeUsers,
   getEmployeeWithRights,
   getUserRights,
@@ -540,6 +541,8 @@ export {
   deletePendingOrder,
   deletePaidCashOrder,
   markPendingOrderPaidCash,
+  revertOrderToPending,
+  updateOrderEmployee,
   getEarningsRows,
   createOrder,
   getOrderById,

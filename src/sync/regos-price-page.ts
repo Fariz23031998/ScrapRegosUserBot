@@ -316,8 +316,29 @@ function extraUnits(total?: any, included?: any, unitSize?: any) {
 }
 
 /**
- * Calculate monthly total from price catalog + portal limits (Всего).
- * @param {{ tariffName: string, limits: Array<{ key?: string, total?: number|null, included?: number|null }> }} input
+ * TEMPORARY: Regos billing can under-report «Всего». Prefer max(Всего, Фактически)
+ * so paid unused resources and over-usage are both covered.
+ * Revert to `Number(limit.total)` when billing is fixed — see docs/portal-apis-regos-sb.md.
+ * @param {{ total?: number|null, actual?: number|null }} limit
+ * @returns {number|null}
+ */
+function pickBillableLimit(limit?: any) {
+  const total =
+    limit?.total == null || limit?.total === '' ? NaN : Number(limit.total);
+  const actual =
+    limit?.actual == null || limit?.actual === '' ? NaN : Number(limit.actual);
+  const hasTotal = Number.isFinite(total);
+  const hasActual = Number.isFinite(actual);
+  if (hasTotal && hasActual) return Math.max(total, actual);
+  if (hasTotal) return total;
+  if (hasActual) return actual;
+  return null;
+}
+
+/**
+ * Calculate monthly total from price catalog + portal limits
+ * (TEMPORARY: billable = max(Всего, Фактически); see pickBillableLimit).
+ * @param {{ tariffName: string, limits: Array<{ key?: string, total?: number|null, included?: number|null, actual?: number|null }> }} input
  * @param {object} catalog
  */
 function calculateTariffMonthlyTotal(input?: any, catalog?: any) {
@@ -355,10 +376,11 @@ function calculateTariffMonthlyTotal(input?: any, catalog?: any) {
       includedFromPlan != null && Number.isFinite(Number(includedFromPlan))
         ? Number(includedFromPlan)
         : Number(limit.included);
-    const total = Number(limit.total);
-    if (!Number.isFinite(total) || !Number.isFinite(included)) continue;
+    // TEMPORARY: use max(Всего, Фактически) — see pickBillableLimit / docs/portal-apis-regos-sb.md
+    const billable = pickBillableLimit(limit);
+    if (billable == null || !Number.isFinite(included)) continue;
 
-    const qty = extraUnits(total, included, extra.unitSize || 1);
+    const qty = extraUnits(billable, included, extra.unitSize || 1);
     if (qty <= 0) continue;
 
     const amount = qty * extra.periodPrice;
@@ -394,4 +416,5 @@ export {
   findPlan,
   calculateTariffMonthlyTotal,
   extraUnits,
+  pickBillableLimit,
 };

@@ -650,6 +650,7 @@ PAYME_RETURN_URL=https://your-domain/thanks
 | `PAYME_TEST_KEY` | TEST_KEY для песочницы |
 | `PAYME_TEST_MODE` | `1` — checkout `test.paycom.uz` и TEST_KEY в webhook; `0` — продакшен |
 | `PAYME_RETURN_URL` | Редирект после оплаты (опционально, параметр `c`) |
+| `ENABLE_DIRECT_PAYME_LINKS` | `1` — при выключенном CLICK отправлять прямые ссылки Payme (`checkout.paycom.uz/{receiptId}`) вместо `PUBLIC_BASE_URL/pay?order_id=…` |
 
 Существующие переменные CLICK и `PUBLIC_BASE_URL` остаются без изменений.
 

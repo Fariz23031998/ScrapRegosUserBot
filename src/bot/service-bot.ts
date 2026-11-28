@@ -6,7 +6,11 @@ import { looksLikePhone, normalizePhone } from './search-user';
 import { createOrder, getBotUsersByPhone } from '../db/partners-db';
 import { isLinkedEmployee } from '../db/bot-users-db';
 import { formatClickUrlSafe } from '../payments/click';
-import { formatPaymentPageUrl, getDefaultPaymentProvider } from '../payments/payments-api';
+import {
+  getDefaultPaymentProvider,
+  paymentShareLinkLabel,
+  resolvePaymentShareUrl,
+} from '../payments/payments-api';
 import { enqueueOrderPaymentSms } from '../sms/sms-queue';
 import { createSupportDraft } from './technical-support-bot';
 import { createTariffInfoToken } from './tariff-info-bot';
@@ -133,13 +137,14 @@ function formatOrderPaymentMessage(order: any, paymentPageUrl: any, paymentUrl: 
     extraLine,
     '',
     href
-      ? `🔗 ${link(href, paymentPageUrl ? 'Страница оплаты' : 'Ссылка для оплаты')}`
+      ? `🔗 ${link(href, paymentPageUrl ? paymentShareLinkLabel(paymentPageUrl) : 'Ссылка для оплаты')}`
       : '⚠️ Ссылка на оплату недоступна: задайте PUBLIC_BASE_URL.',
   ]
     .filter(Boolean)
     .join('\n');
 }
-function createOrderFromContext(db: Db, botUser?: any, ctx?: any, additionalPhone?: any) {
+
+async function createOrderFromContext(db: Db, botUser?: any, ctx?: any, additionalPhone?: any) {
   const id = crypto.randomUUID();
   const order = createOrder(db, {
     id,
@@ -155,12 +160,11 @@ function createOrderFromContext(db: Db, botUser?: any, ctx?: any, additionalPhon
   });
   const detailedOrder = enrichOrderParties(db, order);
   const paymentUrl = formatClickUrlSafe(detailedOrder.id, detailedOrder.amount);
-  const paymentPageUrl = formatPaymentPageUrl(order!.id);
+  const paymentPageUrl = await resolvePaymentShareUrl(db, detailedOrder);
   return { order: detailedOrder, paymentUrl, paymentPageUrl };
 }
 
-function formatCustomerCreatedOrderMessage(order?: any) {
-  const paymentPageUrl = formatPaymentPageUrl(order.id);
+function formatCustomerCreatedOrderMessage(order?: any, paymentPageUrl?: any) {
   return [
     `🆕 ${bold('Создана ссылка для оплаты услуги.')}`,
     field('🆔', 'ID', order.id),
@@ -170,7 +174,7 @@ function formatCustomerCreatedOrderMessage(order?: any) {
     field('💳', 'Сумма', `${order.amount} ${order.currency || 'UZS'}`),
     '',
     paymentPageUrl
-      ? `🔗 ${link(paymentPageUrl, 'Страница оплаты')}`
+      ? `🔗 ${link(paymentPageUrl, paymentShareLinkLabel(paymentPageUrl))}`
       : 'Ссылка на оплату доступна после открытия заказа.',
   ]
     .filter(Boolean)
@@ -179,14 +183,20 @@ function formatCustomerCreatedOrderMessage(order?: any) {
 
 async function afterOrderCreated(bot: TelegramBot, db: Db, botUser?: any, order?: any, paymentPageUrl?: any) {
   try {
-    await notifyCustomersAboutOrder(bot, db, botUser, order);
+    await notifyCustomersAboutOrder(bot, db, botUser, order, paymentPageUrl);
   } catch (err: any) {
     console.error('[service] Customer Bot API notify failed:', err.message);
   }
   await enqueueOrderPaymentSms(db, order, paymentPageUrl);
 }
 
-async function notifyCustomersAboutOrder(bot: TelegramBot, db: Db, botUser?: any, order?: any) {
+async function notifyCustomersAboutOrder(
+  bot: TelegramBot,
+  db: Db,
+  botUser?: any,
+  order?: any,
+  paymentPageUrl?: any
+) {
   if (!bot) return;
 
   const candidates: any[] = [];
@@ -205,7 +215,7 @@ async function notifyCustomersAboutOrder(bot: TelegramBot, db: Db, botUser?: any
 
   if (byTelegramId.size === 0) return;
 
-  const text = formatCustomerCreatedOrderMessage(order);
+  const text = formatCustomerCreatedOrderMessage(order, paymentPageUrl);
   for (const u of byTelegramId.values()) {
     try {
       await bot.sendMessage(u.telegram_id, text, withHtml());
@@ -248,9 +258,14 @@ function registerServiceHandlers(bot: TelegramBot, { db, getBotUser }: Unchecked
       if (!pending || pending.step !== 'await_phone') {
         return;
       }
-      const { order, paymentUrl, paymentPageUrl } = createOrderFromContext(db, botUser, pending, null);
-      clearPending(telegramId);
       await sendChatActionSafe(bot, chatId);
+      const { order, paymentUrl, paymentPageUrl } = await createOrderFromContext(
+        db,
+        botUser,
+        pending,
+        null
+      );
+      clearPending(telegramId);
       await bot.sendMessage(
         chatId,
         formatOrderPaymentMessage(order, paymentPageUrl, paymentUrl),
@@ -311,9 +326,14 @@ async function handleServiceMessage(bot: TelegramBot, msg: any, botUser: any, db
       await bot.sendMessage(msg.chat.id, INVALID_PHONE_TEXT, draftActionKeyboard({ showSkip: true }));
       return true;
     }
-    const { order, paymentUrl, paymentPageUrl } = createOrderFromContext(db, botUser, pending, normalizePhone(text));
-    clearPending(msg.from.id);
     await sendChatActionSafe(bot, msg.chat.id);
+    const { order, paymentUrl, paymentPageUrl } = await createOrderFromContext(
+      db,
+      botUser,
+      pending,
+      normalizePhone(text)
+    );
+    clearPending(msg.from.id);
     await bot.sendMessage(
       msg.chat.id,
       formatOrderPaymentMessage(order, paymentPageUrl, paymentUrl),

@@ -14,7 +14,14 @@ export function getRightsMeta() {
   return apiFetch<{ rights: RightMeta[] }>("/bot-admin/rights-meta");
 }
 
-export function listUsers(params: { page: number; limit: number; q?: string; role?: string; sort?: string }) {
+export function listUsers(params: {
+  page: number;
+  limit: number;
+  q?: string;
+  role?: string;
+  sort?: string;
+  deleted?: "active" | "only" | "all";
+}) {
   const search = new URLSearchParams({
     page: String(params.page),
     limit: String(params.limit),
@@ -22,6 +29,7 @@ export function listUsers(params: { page: number; limit: number; q?: string; rol
   if (params.q) search.set("q", params.q);
   if (params.role) search.set("role", params.role);
   if (params.sort) search.set("sort", params.sort);
+  if (params.deleted) search.set("deleted", params.deleted);
   return apiFetch<{ users: BotUser[]; total: number; page: number; limit: number }>(
     `/bot-admin/api/users?${search}`,
   );
@@ -47,6 +55,12 @@ export function updateUser(id: number, payload: Record<string, unknown>) {
 
 export function deleteUser(id: number) {
   return apiFetch<{ ok: boolean }>(`/bot-admin/api/users/${id}`, { method: "DELETE" });
+}
+
+export function restoreUser(id: number) {
+  return apiFetch<{ ok: boolean; user: BotUser }>(`/bot-admin/api/users/${id}/restore`, {
+    method: "POST",
+  });
 }
 
 export function promoteUser(id: number, payload: Record<string, unknown>) {
@@ -108,6 +122,34 @@ export function renotifyOrder(id: string) {
   return apiFetch<{ ok: boolean }>(`/bot-admin/api/orders/${encodeURIComponent(id)}/renotify`, {
     method: "POST",
   });
+}
+
+export function regenerateOrderPaymentLink(id: string) {
+  return apiFetch<{
+    ok: boolean;
+    payment_page_url?: string | null;
+    payment_link_expired?: boolean;
+    order: Order;
+  }>(`/bot-admin/api/orders/${encodeURIComponent(id)}/regenerate-payment-link`, {
+    method: "POST",
+  });
+}
+
+export function reverseOrderPayment(id: string) {
+  return apiFetch<{ ok: boolean; message?: string; order: Order }>(
+    `/bot-admin/api/orders/${encodeURIComponent(id)}/reverse-payment`,
+    { method: "POST" },
+  );
+}
+
+export function changeOrderEmployee(id: string, payload: { telegram_id: number }) {
+  return apiFetch<{ ok: boolean; order: Order }>(
+    `/bot-admin/api/orders/${encodeURIComponent(id)}/change-employee`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function createOrder(payload: Record<string, unknown>) {

@@ -8,6 +8,7 @@ import {
 } from './order-account-credits';
 import { logOrderEvent } from './order-logs';
 import { getPaymentType } from './payment-types';
+import { isClickPaymentEnabled } from '../payments/click';
 
 function getAllUnpaidOrders(db: Db) {
   return db
@@ -171,6 +172,112 @@ function markPendingOrderPaidCash(
   }
 }
 
+function revertOrderToPending(db: Db, orderId: any, actorTelegramId: any = null) {
+  const {
+    getSubscriptionOrderByExternalId,
+    deactivateTechnicalSupportSubscription,
+  } = (require('./technical-support') as typeof import('./technical-support'));
+
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as any;
+  if (!order || (order.status !== 'paid' && order.status !== 'paid_cash')) {
+    return null;
+  }
+
+  const defaultProvider = isClickPaymentEnabled() ? 'click' : 'payme';
+
+  db.exec('BEGIN');
+  try {
+    const result = db
+      .prepare(
+        `UPDATE orders
+         SET status = 'pending',
+             paid_at = NULL,
+             payment_transaction_id = NULL,
+             payment_provider = ?,
+             payme_receipt_id = NULL,
+             payme_receipt_created_at = NULL,
+             paid_notified_at = NULL
+         WHERE id = ? AND status IN ('paid', 'paid_cash')`
+      )
+      .run(defaultProvider, orderId);
+    if (result.changes <= 0) {
+      db.exec('COMMIT');
+      return null;
+    }
+
+    deleteAccountPaymentsForOrder(db, orderId);
+    db.prepare('DELETE FROM payments WHERE order_id = ?').run(orderId);
+
+    const subscriptionOrder = getSubscriptionOrderByExternalId(db, orderId);
+    if (subscriptionOrder?.id != null) {
+      try {
+        deactivateTechnicalSupportSubscription(db, subscriptionOrder.id);
+      } catch (error: any) {
+        if (error?.message !== 'NOT_FOUND') throw error;
+      }
+    }
+
+    logOrderEvent(db, {
+      orderId,
+      action: 'reverted',
+      actorTelegramId,
+      orderAmount: order.amount,
+      clientPhone: order.client_phone,
+      additionalPhone: order.additional_phone,
+      paymentProvider: order.payment_provider,
+    });
+
+    db.exec('COMMIT');
+    return db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  } catch (error: any) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw error;
+  }
+}
+
+function updateOrderEmployee(
+  db: Db,
+  orderId: any,
+  { telegramId, botUserPhone, actorTelegramId = null }: Unchecked = {}
+) {
+  const { getBotUserByTelegramId, isLinkedEmployee } = (require('./bot-users-db') as typeof import('./bot-users-db'));
+
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as any;
+  if (!order) {
+    throw new Error('ORDER_NOT_FOUND');
+  }
+
+  const employee = getBotUserByTelegramId(db, telegramId);
+  if (!employee || !isLinkedEmployee(employee)) {
+    throw new Error('INVALID_ORDER_EMPLOYEE');
+  }
+
+  const nextTelegramId = Number(employee.telegram_id);
+  const nextPhone = botUserPhone != null ? String(botUserPhone) : employee.phone || null;
+
+  db.prepare('UPDATE orders SET telegram_id = ?, bot_user_phone = ? WHERE id = ?').run(
+    nextTelegramId,
+    nextPhone,
+    orderId
+  );
+
+  logOrderEvent(db, {
+    orderId,
+    action: 'employee_changed',
+    actorTelegramId,
+    orderAmount: order.amount,
+    clientPhone: order.client_phone,
+    additionalPhone: order.additional_phone,
+    paymentProvider: order.payment_provider,
+  });
+
+  return db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+}
+
 function getEarningsRows(db: Db, { telegramId = null, from = null, to = null }: Unchecked = {}) {
   let sql = `
     SELECT
@@ -212,5 +319,7 @@ export {
   deletePendingOrder,
   deletePaidCashOrder,
   markPendingOrderPaidCash,
+  revertOrderToPending,
+  updateOrderEmployee,
   getEarningsRows,
 };

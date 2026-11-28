@@ -3,7 +3,7 @@ import type { Db } from '../types/db';
 import type TelegramBot from 'node-telegram-bot-api';
 import { hasRight } from '../db/user-rights';
 import { getAllUnpaidOrders, deletePendingOrder, markPendingOrderPaidCash, getUnpaidOrdersByCreatorTelegramId, getOrderById } from '../db/partners-db';
-import { formatPaymentPageUrl } from '../payments/payments-api';
+import { resolvePaymentShareUrl } from '../payments/payments-api';
 import { enqueueOrderPaymentSms } from '../sms/sms-queue';
 import { formatUnpaidOrderMessage, buildOrderActionsKeyboard } from './bot-format';
 import { answerCallbackQuerySafe, onCallbackQuery, sendChatActionSafe } from './telegram-safe';
@@ -143,7 +143,7 @@ function registerOrderActionHandlers(bot: TelegramBot, { db }: { db: Db }) {
     }
 
     await sendChatActionSafe(bot, chatId);
-    const paymentPageUrl = formatPaymentPageUrl(order.id);
+    const paymentPageUrl = await resolvePaymentShareUrl(db, order);
     const result = await enqueueOrderPaymentSms(db, order, paymentPageUrl);
     await bot.sendMessage(chatId, formatRenotifyResultMessage(result));
   });

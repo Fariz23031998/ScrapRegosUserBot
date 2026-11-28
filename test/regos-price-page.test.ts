@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRegosPricePage, calculateTariffMonthlyTotal, extraUnits } from '../src/sync/regos-price-page';
+import {
+  parseRegosPricePage,
+  calculateTariffMonthlyTotal,
+  extraUnits,
+  pickBillableLimit,
+} from '../src/sync/regos-price-page';
 
 const SAMPLE_PRICE_HTML = `
 <table class="price-matrix">
@@ -199,5 +204,67 @@ describe('calculateTariffMonthlyTotal', () => {
       catalog
     );
     assert.equal(calc.total, 149000 + 2 * 65000);
+  });
+
+  it('uses Фактически when it exceeds Всего (Regos billing under-report)', () => {
+    const catalog = parseRegosPricePage(SAMPLE_PRICE_HTML);
+    const calc = calculateTariffMonthlyTotal(
+      {
+        tariffName: 'Basic',
+        limits: [{ key: 'cashRegisters', total: 1, included: 1, actual: 2 }],
+      },
+      catalog
+    );
+    assert.equal(calc.ok, true);
+    assert.equal(calc.extrasTotal, 30000);
+    assert.equal(calc.total, 179000);
+  });
+
+  it('keeps Всего when it exceeds Фактически (paid unused resources)', () => {
+    const catalog = parseRegosPricePage(SAMPLE_PRICE_HTML);
+    const calc = calculateTariffMonthlyTotal(
+      {
+        tariffName: 'Basic',
+        limits: [{ key: 'cashRegisters', total: 2, included: 1, actual: 1 }],
+      },
+      catalog
+    );
+    assert.equal(calc.ok, true);
+    assert.equal(calc.extrasTotal, 30000);
+    assert.equal(calc.total, 179000);
+  });
+
+  it('falls back to Всего when Фактически is missing', () => {
+    const catalog = parseRegosPricePage(SAMPLE_PRICE_HTML);
+    const calc = calculateTariffMonthlyTotal(
+      {
+        tariffName: 'Basic',
+        limits: [{ key: 'cashRegisters', total: 2, included: 1 }],
+      },
+      catalog
+    );
+    assert.equal(calc.ok, true);
+    assert.equal(calc.extrasTotal, 30000);
+    assert.equal(calc.total, 179000);
+  });
+});
+
+describe('pickBillableLimit', () => {
+  it('returns max of Всего and Фактически when both are finite', () => {
+    assert.equal(pickBillableLimit({ total: 1, actual: 2 }), 2);
+    assert.equal(pickBillableLimit({ total: 2, actual: 1 }), 2);
+    assert.equal(pickBillableLimit({ total: 2, actual: 2 }), 2);
+  });
+
+  it('falls back to the single finite value', () => {
+    assert.equal(pickBillableLimit({ total: 3, actual: null }), 3);
+    assert.equal(pickBillableLimit({ total: null, actual: 4 }), 4);
+    assert.equal(pickBillableLimit({ total: 5 }), 5);
+  });
+
+  it('returns null when neither value is finite', () => {
+    assert.equal(pickBillableLimit({ total: null, actual: null }), null);
+    assert.equal(pickBillableLimit({}), null);
+    assert.equal(pickBillableLimit(undefined), null);
   });
 });

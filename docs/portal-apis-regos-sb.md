@@ -91,6 +91,19 @@ Mapped fields: `status` → `moderation_status`, `create_date` → `registered_a
 
 Parsed by `src/sync/partner-accounts-detail.js`. Public plan prices for calculated totals come from `https://regos.uz/ru/price` (Redis key `regos:price:ru`, long TTL).
 
+#### Temporary workaround: billable = max(Всего, Фактически)
+
+Regos billing can under-report **Всего** while **Фактически** shows real usage (e.g. cash registers `Всего: 1` / `Фактически: 2`). Using only **Фактически** is also wrong when paid unused resources remain in **Всего**.
+
+Until Regos fixes billing, calculated tariff cost (`calculateTariffMonthlyTotal` in `src/sync/regos-price-page.ts`) uses `pickBillableLimit`: **max(Всего, Фактически)** for each limit, then extras = billable − included. Bot display still shows all three columns unchanged.
+
+**Reversal when billing is fixed:**
+
+1. In `src/sync/regos-price-page.ts`, remove `pickBillableLimit` and restore `const total = Number(limit.total)` (skip when not finite) inside `calculateTariffMonthlyTotal`.
+2. Drop `pickBillableLimit` from exports and from `test/regos-price-page.test.ts` (including the max/fallback cases).
+3. Remove this workaround subsection from the docs.
+4. Restore the JSDoc to say cost uses portal **Всего** only.
+
 ## Timeouts
 
 Default HTTP timeout for live search: 30s per request. Prefer `length` 20–50 for interactive queries.

@@ -5,7 +5,17 @@ import express from 'express';
 import { listEmployeeUsers } from '../db/bot-users-db';
 import { buildAuditDetails } from '../db/admin-audit-logs';
 import { getSessionActor, actorHasPermission, requireRight, requireAnyRight } from './bot-admin-auth';
-import { createOrder, listOrders, getOrderById, deletePendingOrder, deletePaidCashOrder, markPendingOrderPaidCash } from '../db/partners-db';
+import {
+  createOrder,
+  listOrders,
+  getOrderById,
+  deletePendingOrder,
+  deletePaidCashOrder,
+  markPendingOrderPaidCash,
+  revertOrderToPending,
+  updateOrderEmployee,
+  setOrderPaymeReceiptId,
+} from '../db/partners-db';
 import { isOnlineOrderPaymentTypeCode } from '../db/order-account-credits';
 import { listPaymentTypes } from '../db/payment-types';
 import { addLink as addClientFirmLink } from '../db/client-firm-links';
@@ -26,7 +36,8 @@ import { enrichOrderParties } from '../bot/order-parties';
 import { formatRenotifyResultMessage } from '../bot/order-actions-bot';
 import { getOutboundBot } from '../bot/payment-notification';
 import { withHtml } from '../bot/telegram-html';
-import { formatPaymentPageUrl, getDefaultPaymentProvider } from '../payments/payments-api';
+import { getDefaultPaymentProvider, resolvePaymentShareUrl } from '../payments/payments-api';
+import { isReceiptStale } from '../payments/payme-receipts';
 import { formatClickUrlSafe } from '../payments/click';
 import { enqueueOrderPaymentSms } from '../sms/sms-queue';
 import crypto from 'crypto';
@@ -310,7 +321,7 @@ export function registerBotAdminOrderRoutes(router: any, deps: { db: Db }) {
         });
       }
       try {
-        const paymentPageUrl = formatPaymentPageUrl(order.id);
+        const paymentPageUrl = await resolvePaymentShareUrl(db, order);
         const result = await enqueueOrderPaymentSms(db, order, paymentPageUrl);
         auditAdminChange(db, req, {
           entityType: 'order',
@@ -332,6 +343,145 @@ export function registerBotAdminOrderRoutes(router: any, deps: { db: Db }) {
       } catch (error: any) {
         console.error('Renotify order error:', error);
         return res.status(500).json({ message: 'Не удалось отправить уведомление.' });
+      }
+    }
+  );
+
+  router.post(
+    '/api/orders/:id/regenerate-payment-link',
+    requireRight(db, 'regenerate_order_payment_link'),
+    async (req: Request, res: Response) => {
+      const orderId = String(req.params.id || '').trim();
+      if (!orderId) {
+        return res.status(400).json({ message: 'Не указан ID заказа.' });
+      }
+      const order = getOrderById(db, orderId);
+      if (!order || order.status !== 'pending') {
+        return res.status(409).json({
+          message: 'Не удалось обновить ссылку. Заказ не найден или уже оплачен.',
+        });
+      }
+      const expired = !order.payme_receipt_id || isReceiptStale(order);
+      if (!expired) {
+        return res.status(409).json({
+          message: 'Ссылка оплаты ещё действительна. Обновление доступно после истечения.',
+        });
+      }
+      try {
+        setOrderPaymeReceiptId(db, orderId, null, null);
+        const refreshed = getOrderById(db, orderId) || { ...order, payme_receipt_id: null, payme_receipt_created_at: null };
+        const paymentPageUrl = await resolvePaymentShareUrl(db, refreshed);
+        const updated = getOrderById(db, orderId);
+        const mapped = mapAdminOrderRow(enrichOrderParties(db, updated || refreshed));
+        auditAdminChange(db, req, {
+          entityType: 'order',
+          entityId: orderId,
+          action: 'regenerate_payment_link',
+          summary: `Обновлена ссылка оплаты по заказу ${orderId}`,
+          details: buildAuditDetails({
+            before: snapshotOrderForAudit(order),
+            after: snapshotOrderForAudit(updated),
+            payment_page_url: paymentPageUrl,
+          }),
+        });
+        return res.json({
+          ok: true,
+          payment_page_url: paymentPageUrl,
+          payment_link_expired: false,
+          order: mapped,
+        });
+      } catch (error: any) {
+        console.error('Regenerate payment link error:', error);
+        return res.status(500).json({ message: 'Не удалось обновить ссылку оплаты.' });
+      }
+    }
+  );
+
+  router.post(
+    '/api/orders/:id/reverse-payment',
+    requireRight(db, 'reverse_order_payment'),
+    (req: Request, res: Response) => {
+      const orderId = String(req.params.id || '').trim();
+      if (!orderId) {
+        return res.status(400).json({ message: 'Не указан ID заказа.' });
+      }
+      const existing = getOrderById(db, orderId);
+      const reverted = revertOrderToPending(db, orderId, resolveActorTelegramId(db, req));
+      if (!reverted) {
+        return res.status(409).json({
+          message: 'Не удалось вернуть заказ в неоплаченные. Возможно, он не оплачен.',
+        });
+      }
+      const mapped = mapAdminOrderRow(enrichOrderParties(db, reverted));
+      auditAdminChange(db, req, {
+        entityType: 'order',
+        entityId: orderId,
+        action: 'reverse_payment',
+        summary: `Заказ ${orderId} возвращён в неоплаченные`,
+        details: buildAuditDetails({
+          before: snapshotOrderForAudit(existing),
+          after: snapshotOrderForAudit(reverted),
+        }),
+      });
+      return res.json({
+        ok: true,
+        message:
+          'Заказ возвращён в неоплаченные. Возврат средств в Payme/CLICK выполняется вручную.',
+        order: mapped,
+      });
+    }
+  );
+
+  router.post(
+    '/api/orders/:id/change-employee',
+    requireRight(db, 'change_order_employee'),
+    express.json(),
+    (req: Request, res: Response) => {
+      const orderId = String(req.params.id || '').trim();
+      if (!orderId) {
+        return res.status(400).json({ message: 'Не указан ID заказа.' });
+      }
+      const telegramId = Number(req.body?.telegram_id);
+      if (!Number.isFinite(telegramId) || telegramId <= 0) {
+        return res.status(400).json({ message: 'Выберите сотрудника.' });
+      }
+      const existing = getOrderById(db, orderId);
+      if (!existing) {
+        return res.status(404).json({ message: 'Заказ не найден.' });
+      }
+      try {
+        const updated = updateOrderEmployee(db, orderId, {
+          telegramId,
+          actorTelegramId: resolveActorTelegramId(db, req),
+        });
+        const mapped = mapAdminOrderRow(enrichOrderParties(db, updated));
+        auditAdminChange(db, req, {
+          entityType: 'order',
+          entityId: orderId,
+          action: 'change_employee',
+          summary: `У заказа ${orderId} сменён сотрудник`,
+          details: buildAuditDetails({
+            before: {
+              ...snapshotOrderForAudit(existing),
+              telegram_id: existing.telegram_id,
+              bot_user_phone: existing.bot_user_phone,
+            },
+            after: {
+              ...snapshotOrderForAudit(updated),
+              telegram_id: updated.telegram_id,
+              bot_user_phone: updated.bot_user_phone,
+            },
+          }),
+        });
+        return res.json({ ok: true, order: mapped });
+      } catch (error: any) {
+        if (error?.message === 'ORDER_NOT_FOUND') {
+          return res.status(404).json({ message: 'Заказ не найден.' });
+        }
+        if (error?.message === 'INVALID_ORDER_EMPLOYEE') {
+          return res.status(400).json({ message: 'Укажите корректного сотрудника с Telegram.' });
+        }
+        throw error;
       }
     }
   );
@@ -418,7 +568,7 @@ export function registerBotAdminOrderRoutes(router: any, deps: { db: Db }) {
       });
       const detailedOrder = enrichOrderParties(db, order);
       const paymentUrl = formatClickUrlSafe(detailedOrder.id, detailedOrder.amount);
-      const paymentPageUrl = formatPaymentPageUrl(order!.id);
+      const paymentPageUrl = await resolvePaymentShareUrl(db, detailedOrder);
 
       let firmLink: Unchecked = { linked: false, reason: 'skipped' };
       const actor = getSessionActor(req);
@@ -527,7 +677,7 @@ export function registerBotAdminOrderRoutes(router: any, deps: { db: Db }) {
           source: 'bot-admin-firms',
         });
 
-        const { order, paymentUrl, paymentPageUrl } = createOrderFromContext(
+        const { order, paymentUrl, paymentPageUrl } = await createOrderFromContext(
           db,
           botUser,
           {

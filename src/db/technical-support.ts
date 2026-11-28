@@ -477,6 +477,7 @@ export {
   addCalendarMonths,
   getActiveTechnicalSupportSubscription,
   getTechnicalSupportStatusByPhone,
+  getSubscriptionOrderByExternalId,
   activateTechnicalSupportFromOrder,
   createManualTechnicalSupportSubscription,
   getTechnicalSupportSubscriptionById,

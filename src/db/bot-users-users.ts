@@ -7,6 +7,7 @@ import {
   presentBotUser,
   ensureEmployeeProfileColumns,
   ensureRegosLinkColumns,
+  ensureSoftDeleteColumn,
 } from './bot-users-schema';
 import {
   DEFAULT_RIGHTS,
@@ -17,9 +18,17 @@ import {
 } from './bot-users-rights';
 import { resolveListOrderBy } from './list-sort';
 
+function isUserDeleted(user?: any) {
+  return Boolean(user?.deleted_at);
+}
+
 function getBotUserByTelegramId(db: Db, telegramId?: any) {
   if (!telegramId) return null;
-  return db.prepare('SELECT * FROM bot_users WHERE telegram_id = ?').get(telegramId) ?? null;
+  return (
+    db
+      .prepare('SELECT * FROM bot_users WHERE telegram_id = ? AND deleted_at IS NULL')
+      .get(telegramId) ?? null
+  );
 }
 
 function getBotUserById(db: Db, userId?: any) {
@@ -32,25 +41,42 @@ function getBotUser(db: Db, telegramId?: any) {
 
 function findUserByPhone(db: Db, phone?: any) {
   if (!phone) return null;
+  // Include soft-deleted rows so UNIQUE phone conflicts surface as PHONE_EXISTS / PHONE_IS_EMPLOYEE.
   const users = db.prepare('SELECT * FROM bot_users').all();
   return users.find((u?: any) => phonesMatch(u.phone, phone)) ?? null;
 }
 
 function getEmployeeByPhone(db: Db, phone?: any) {
   const user = findUserByPhone(db, phone);
-  if (!user || user.role !== 'employee') return null;
+  if (!user || user.role !== 'employee' || isUserDeleted(user)) return null;
   return user;
 }
 
 function getBotUsersByPhone(db: Db, phone?: any) {
   if (!phone) return [];
-  const users = db.prepare('SELECT * FROM bot_users WHERE telegram_id IS NOT NULL').all();
+  const users = db
+    .prepare('SELECT * FROM bot_users WHERE telegram_id IS NOT NULL AND deleted_at IS NULL')
+    .all();
   return users.filter((u?: any) => phonesMatch(u.phone, phone));
 }
 
 function linkEmployeeTelegram(db: Db, userId: any, telegramId: any, { username, firstName, lastName }: Unchecked = {}) {
+  const target = getBotUserById(db, userId);
+  if (!target || target.role !== 'employee' || isUserDeleted(target)) {
+    throw new Error('NOT_FOUND');
+  }
   const existing = getBotUserByTelegramId(db, telegramId);
   if (existing && existing.id !== userId) {
+    throw new Error('TELEGRAM_ALREADY_LINKED');
+  }
+  // Soft-deleted rows keep telegram_id; block reuse until restore.
+  const deletedConflict = db
+    .prepare(
+      `SELECT id FROM bot_users
+       WHERE telegram_id = ? AND deleted_at IS NOT NULL AND id != ?`
+    )
+    .get(telegramId, userId);
+  if (deletedConflict) {
     throw new Error('TELEGRAM_ALREADY_LINKED');
   }
   db.prepare(
@@ -60,7 +86,7 @@ function linkEmployeeTelegram(db: Db, userId: any, telegramId: any, { username, 
       first_name = ?,
       last_name = ?,
       linked_at = datetime('now')
-     WHERE id = ? AND role = 'employee'`
+     WHERE id = ? AND role = 'employee' AND deleted_at IS NULL`
   ).run(telegramId, username ?? null, firstName ?? null, lastName ?? null, userId);
   return getBotUserById(db, userId);
 }
@@ -188,7 +214,7 @@ function createEmployeeUser(db: Db, { phone, displayName, jobTitle, description,
 function updateEmployeeUser(db: Db, userId: any, { phone, displayName, jobTitle, description, schedule, rights, adminLogin, password }: Unchecked = {}) {
   ensureEmployeeProfileColumns(db);
   const user = getBotUserById(db, userId);
-  if (!user || user.role !== 'employee') {
+  if (!user || user.role !== 'employee' || isUserDeleted(user)) {
     throw new Error('NOT_FOUND');
   }
 
@@ -228,7 +254,7 @@ function updateEmployeeUser(db: Db, userId: any, { phone, displayName, jobTitle,
 function convertCustomerToEmployee(db: Db, userId: any, { displayName, jobTitle, description, schedule, rights = {}, adminLogin, password }: Unchecked = {}) {
   ensureEmployeeProfileColumns(db);
   const user = getBotUserById(db, userId);
-  if (!user) {
+  if (!user || isUserDeleted(user)) {
     throw new Error('NOT_FOUND');
   }
   if (user.role !== 'customer') {
@@ -255,20 +281,52 @@ function convertCustomerToEmployee(db: Db, userId: any, { displayName, jobTitle,
 }
 
 function deleteEmployeeUser(db: Db, userId?: any) {
+  ensureSoftDeleteColumn(db);
   const user = getBotUserById(db, userId);
-  if (!user || user.role !== 'employee') {
+  if (!user || user.role !== 'employee' || isUserDeleted(user)) {
     throw new Error('NOT_FOUND');
   }
-  const result = db.prepare('DELETE FROM bot_users WHERE id = ?').run(userId);
+  if (user.telegram_id != null) {
+    const { invalidateDashboardLoginTokensForTelegramId } =
+      require('../admin/dashboard-login-tokens') as typeof import('../admin/dashboard-login-tokens');
+    invalidateDashboardLoginTokensForTelegramId(db, user.telegram_id);
+  }
+  const result = db
+    .prepare(
+      `UPDATE bot_users
+       SET deleted_at = datetime('now')
+       WHERE id = ? AND role = 'employee' AND deleted_at IS NULL`
+    )
+    .run(userId);
   if (!result.changes) {
     throw new Error('NOT_FOUND');
   }
   return true;
 }
 
+function restoreEmployeeUser(db: Db, userId?: any) {
+  ensureSoftDeleteColumn(db);
+  const user = getBotUserById(db, userId);
+  if (!user || user.role !== 'employee' || !isUserDeleted(user)) {
+    throw new Error('NOT_FOUND');
+  }
+  const result = db
+    .prepare(
+      `UPDATE bot_users
+       SET deleted_at = NULL
+       WHERE id = ? AND role = 'employee' AND deleted_at IS NOT NULL`
+    )
+    .run(userId);
+  if (!result.changes) {
+    throw new Error('NOT_FOUND');
+  }
+  return getEmployeeWithRights(db, userId);
+}
+
 function findBotUserByRegosUserId(db: Db, regosUserId?: any) {
   const id = Number(regosUserId);
   if (!Number.isFinite(id)) return null;
+  // Include soft-deleted so UNIQUE regos conflicts surface as REGOS_USER_LINKED.
   return db.prepare('SELECT * FROM bot_users WHERE regos_user_id = ?').get(id) ?? null;
 }
 
@@ -336,7 +394,7 @@ function getEmployeeWithRights(db: Db, userId?: any) {
   return presentBotUser({
     ...user,
     rights: getUserRights(db, userId),
-    is_linked: user.telegram_id != null,
+    is_linked: user.telegram_id != null && !isUserDeleted(user),
   });
 }
 
@@ -380,13 +438,20 @@ const USER_SORT_COLUMNS: Record<string, string> = {
   linked_at: 'datetime(linked_at)',
 };
 
-function listBotUsers(db: Db, { role, query, offset = 0, limit, sort }: Unchecked = {}) {
+function listBotUsers(db: Db, { role, query, offset = 0, limit, sort, deleted = 'active' }: Unchecked = {}) {
+  ensureSoftDeleteColumn(db);
   let sql = 'SELECT * FROM bot_users WHERE 1=1';
   const params: any[] = [];
 
   if (role === 'employee' || role === 'customer') {
     sql += ' AND role = ?';
     params.push(role);
+  }
+
+  if (deleted === 'only') {
+    sql += ' AND deleted_at IS NOT NULL';
+  } else if (deleted !== 'all') {
+    sql += ' AND deleted_at IS NULL';
   }
 
   sql += ` ${resolveListOrderBy(sort, USER_SORT_COLUMNS, 'id') || 'ORDER BY created_at DESC'}`;
@@ -406,7 +471,7 @@ function listBotUsers(db: Db, { role, query, offset = 0, limit, sort }: Unchecke
       presentBotUser({
         ...user,
         rights: user.role === 'employee' ? getUserRights(db, user.id) : null,
-        is_linked: user.telegram_id != null,
+        is_linked: user.telegram_id != null && !isUserDeleted(user),
       })
     ),
     total,
@@ -414,15 +479,19 @@ function listBotUsers(db: Db, { role, query, offset = 0, limit, sort }: Unchecke
 }
 
 function listEmployeeUsers(db: Db) {
-  return listBotUsers(db, { role: 'employee' }).users;
+  return listBotUsers(db, { role: 'employee', deleted: 'active' }).users;
 }
 
 function countBotUsers(db: Db) {
-  return (db.prepare('SELECT COUNT(*) AS count FROM bot_users').get() as { count: number } | undefined)!.count;
+  return (
+    db.prepare('SELECT COUNT(*) AS count FROM bot_users WHERE deleted_at IS NULL').get() as
+      | { count: number }
+      | undefined
+  )!.count;
 }
 
 function isLinkedEmployee(user?: any) {
-  return !!user && user.role === 'employee' && user.telegram_id != null;
+  return !!user && user.role === 'employee' && user.telegram_id != null && !isUserDeleted(user);
 }
 
 export {
@@ -438,6 +507,7 @@ export {
   updateEmployeeUser,
   convertCustomerToEmployee,
   deleteEmployeeUser,
+  restoreEmployeeUser,
   findBotUserByRegosUserId,
   clearBotUserRegosLink,
   setBotUserRegosLink,

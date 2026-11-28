@@ -1,12 +1,12 @@
 import type { Unchecked } from '../types/unchecked';
-import { formatPaymentPageUrl } from '../payments/payments-api';
+import { formatPaymentShareUrl, paymentShareLinkLabel } from '../payments/payments-api';
 import { formatOrderPartyLines } from './order-parties';
 import { formatOrderDateTimeLine, formatOrderDateTimeValue } from './order-datetime';
 import { formatOrderTicketLine } from './order-ticket';
 import { bold, field, link } from './telegram-html';
 
 function formatUnpaidOrderLines(order: any, { includeClientPhone = false }: Unchecked = {}) {
-  const paymentPageUrl = formatPaymentPageUrl(order.id);
+  const paymentPageUrl = formatPaymentShareUrl(order);
   const lines = [field('🆔', 'ID', order.id), ...formatOrderPartyLines(order)];
   const dateLine = formatOrderDateTimeLine(order);
   if (dateLine) lines.push(dateLine);
@@ -17,7 +17,7 @@ function formatUnpaidOrderLines(order: any, { includeClientPhone = false }: Unch
     field('📌', 'Статус', order.status)
   );
   if (paymentPageUrl) {
-    lines.push(`🔗 ${link(paymentPageUrl, 'Страница оплаты')}`);
+    lines.push(`🔗 ${link(paymentPageUrl, paymentShareLinkLabel(paymentPageUrl))}`);
   }
   return lines;
 }
