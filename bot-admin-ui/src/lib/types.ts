@@ -469,6 +469,7 @@ export type Order = {
   payment_page_url?: string | null;
   payment_link_expired?: boolean | null;
   payme_receipt_created_at?: number | null;
+  has_payme_receipt?: boolean | null;
 };
 
 export type OrderLog = {
@@ -660,6 +661,7 @@ export type ChatMessage = {
   is_system?: boolean;
   reply_id?: number | string;
   replay_text?: string;
+  can_telegram_reply?: boolean;
   file_ids?: Array<number | string>;
   files?: ChatFile[];
 };

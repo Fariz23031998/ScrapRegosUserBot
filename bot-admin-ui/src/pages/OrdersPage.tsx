@@ -5,6 +5,7 @@ import {
   Bell,
   Copy,
   RefreshCw,
+  SearchCheck,
   Trash2,
   Undo2,
   UserRoundPen,
@@ -13,6 +14,7 @@ import {
 import { useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
+  checkOrderPayme,
   deleteCashOrder,
   deleteOrder,
   listOrderEmployees,
@@ -30,6 +32,7 @@ import SimpleTable from "../components/SimpleTable";
 import SummaryBar from "../components/SummaryBar";
 import { useServerTableSort } from "../lib/table-sort";
 import { useConfirm } from "../contexts/ConfirmContext";
+import { useToast } from "../contexts/ToastContext";
 import { useAuth } from "../hooks/useAuth";
 import { COMPACT_LAYOUT_QUERY, useMediaQuery } from "../hooks/useMediaQuery";
 import { usePagedInfiniteQuery } from "../hooks/usePagedInfiniteQuery";
@@ -265,6 +268,9 @@ function orderActionButtons(
     if (hasPermission("renotify_order")) {
       actions.push({ key: "renotify", label: "Уведомить", icon: Bell });
     }
+    if (order.has_payme_receipt && hasPermission("orders_read")) {
+      actions.push({ key: "check-payme", label: "Проверить оплату", icon: SearchCheck });
+    }
     if (order.payment_link_expired && hasPermission("regenerate_order_payment_link")) {
       actions.push({ key: "regenerate-link", label: "Обновить ссылку", icon: RefreshCw });
     }
@@ -311,6 +317,7 @@ export default function OrdersPage() {
   const { hasPermission } = useAuth();
   const { dateTimeFormat, ticketOpenTarget } = useUiPreferences();
   const confirm = useConfirm();
+  const { pushToast } = useToast();
   const queryClient = useQueryClient();
   const compact = useMediaQuery(COMPACT_LAYOUT_QUERY);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -356,9 +363,18 @@ export default function OrdersPage() {
       if (action === "renotify") return renotifyOrder(id);
       if (action === "regenerate-link") return regenerateOrderPaymentLink(id);
       if (action === "reverse-payment") return reverseOrderPayment(id);
+      if (action === "check-payme") return checkOrderPayme(id);
       throw new Error("Unknown action");
     },
-    onSuccess: invalidate,
+    onSuccess: (data, variables) => {
+      invalidate();
+      if (variables.action === "check-payme" && data && "message" in data && data.message) {
+        pushToast({
+          message: String(data.message),
+          tone: "success",
+        });
+      }
+    },
   });
 
   async function handleAction(action: string, id: string) {
@@ -370,6 +386,10 @@ export default function OrdersPage() {
     if (action === "change-employee") {
       const order = ordersQuery.items.find((item) => item.id === id) || null;
       setChangeEmployeeOrder(order);
+      return;
+    }
+    if (action === "check-payme") {
+      actionMutation.mutate({ action, id });
       return;
     }
     const messages: Record<string, string> = {

@@ -12,6 +12,7 @@ import { createEmployeeUser, setBotUserRegosLink } from '../src/db/bot-users-db'
 import { createBotAdminRouter } from '../src/admin/bot-admin';
 import { RegosCrmError, addTicketMessage, addChatFile } from '../src/integrations/regos-crm';
 import { formatSystemChatMessage, enrichChatMessages } from '../src/admin/chat-system-message';
+import { upsertTelegramTicketSession } from '../src/db/telegram-ticket-sessions';
 import { mockRegos } from './ticket-chat-send-helpers';
 
 function makeTempDbPath() {
@@ -217,6 +218,7 @@ describe('POST /bot-admin/api/tickets/:id/messages', () => {
         id: 'msg-file-42',
         chat_id: 'chat-uuid-42',
         author_entity_id: 27,
+        telegram_sent: false,
         file_ids: [321],
       });
       assert.equal(addFileBody.chat_id, 'chat-uuid-42');
@@ -486,6 +488,76 @@ describe('POST /bot-admin/api/tickets/:id/messages', () => {
       assert.equal(cdnOptions.headers.Range, 'bytes=0-4');
       assert.match(String(res.headers['content-type']), /video\/mp4/);
       assert.equal(res.body.toString('utf8'), 'bytes');
+    } finally {
+      await new Promise<any>((resolve?: any) => server.close(resolve));
+    }
+  });
+
+  it('bridges uploaded files to Telegram when a ticket session exists', async () => {
+    const telegramFiles: any[] = [];
+    const telegramTexts: any[] = [];
+    mockRegos({
+      ticket: {
+        id: 42,
+        subject: 'Help',
+        status: 'Open',
+        chat_id: 'chat-uuid-42',
+        responsible_user_id: 27,
+        participant_user_ids: [27],
+      },
+      addResult: { new_id: 'msg-file-tg' },
+    });
+
+    upsertTelegramTicketSession(db, {
+      telegramId: 555002,
+      ticketId: 42,
+      chatId: 'chat-uuid-42',
+      clientId: 10,
+    });
+
+    const app = express();
+    app.use(
+      '/bot-admin',
+      createBotAdminRouter(db, {
+        telegramReplyDeps: {
+          sendTelegramCustomerReply: async (telegramId?: any, text?: any) => {
+            telegramTexts.push({ telegramId, text });
+          },
+          sendTelegramCustomerFile: async (telegramId?: any, file?: any) => {
+            telegramFiles.push({
+              telegramId,
+              name: file.name,
+              extension: file.extension,
+              data: file.data,
+            });
+          },
+        },
+      })
+    );
+    const server = await new Promise<any>((resolve?: any) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const { cookie } = await loginWithTicketsRead(server, { regosUserId: 27 });
+      const fileData = Buffer.from('hello-photo').toString('base64');
+      const res = await postJson(
+        server,
+        '/bot-admin/api/tickets/42/messages',
+        {
+          text: 'Смотрите файл',
+          files: [{ name: 'photo.png', extension: 'png', data: fileData }],
+        },
+        { Cookie: cookie }
+      );
+      assert.equal(res.statusCode, 201);
+      assert.equal(JSON.parse(res.body).telegram_sent, true);
+      assert.deepEqual(telegramTexts, [{ telegramId: 555002, text: 'Смотрите файл' }]);
+      assert.equal(telegramFiles.length, 1);
+      assert.equal(telegramFiles[0].telegramId, 555002);
+      assert.equal(telegramFiles[0].name, 'photo.png');
+      assert.equal(telegramFiles[0].extension, 'png');
+      assert.equal(telegramFiles[0].data, fileData);
     } finally {
       await new Promise<any>((resolve?: any) => server.close(resolve));
     }

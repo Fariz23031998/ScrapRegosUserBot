@@ -37,7 +37,7 @@ import { formatRenotifyResultMessage } from '../bot/order-actions-bot';
 import { getOutboundBot } from '../bot/payment-notification';
 import { withHtml } from '../bot/telegram-html';
 import { getDefaultPaymentProvider, resolvePaymentShareUrl } from '../payments/payments-api';
-import { isReceiptStale } from '../payments/payme-receipts';
+import { isReceiptStale, syncPaymeReceiptStatus } from '../payments/payme-receipts';
 import { formatClickUrlSafe } from '../payments/click';
 import { enqueueOrderPaymentSms } from '../sms/sms-queue';
 import crypto from 'crypto';
@@ -343,6 +343,59 @@ export function registerBotAdminOrderRoutes(router: any, deps: { db: Db }) {
       } catch (error: any) {
         console.error('Renotify order error:', error);
         return res.status(500).json({ message: 'Не удалось отправить уведомление.' });
+      }
+    }
+  );
+
+  router.post(
+    '/api/orders/:id/check-payme',
+    requireRight(db, 'orders_read'),
+    async (req: Request, res: Response) => {
+      const orderId = String(req.params.id || '').trim();
+      if (!orderId) {
+        return res.status(400).json({ message: 'Не указан ID заказа.' });
+      }
+      const existing = getOrderById(db, orderId);
+      if (!existing) {
+        return res.status(404).json({ message: 'Заказ не найден.' });
+      }
+      try {
+        const result = await syncPaymeReceiptStatus(db, orderId);
+        const updated = getOrderById(db, orderId) || existing;
+        const mapped = mapAdminOrderRow(enrichOrderParties(db, updated));
+
+        let message = 'Оплата ещё не поступила';
+        if (result.status === 'paid') {
+          message = 'Оплата подтверждена';
+        } else if (!result.receiptId) {
+          message = 'Нет чека Payme для проверки';
+        }
+
+        if (result.status === 'paid' && existing.status !== 'paid') {
+          auditAdminChange(db, req, {
+            entityType: 'order',
+            entityId: orderId,
+            action: 'check_payme',
+            summary: `Подтверждена оплата Payme по заказу ${orderId}`,
+            details: buildAuditDetails({
+              before: snapshotOrderForAudit(existing),
+              after: snapshotOrderForAudit(updated),
+              receiptId: result.receiptId ?? null,
+            }),
+          });
+        }
+
+        return res.json({
+          ok: true,
+          status: result.status,
+          receiptId: result.receiptId ?? null,
+          receiptState: result.receiptState ?? null,
+          message,
+          order: mapped,
+        });
+      } catch (error: any) {
+        console.error('Check Payme order error:', error);
+        return res.status(500).json({ message: 'Не удалось проверить статус оплаты Payme.' });
       }
     }
   );

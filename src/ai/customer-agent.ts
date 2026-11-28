@@ -65,7 +65,10 @@ function auditAiEvent(db: Db, { ticketId, action, summary, details }: Unchecked)
   }
 }
 
-async function deliverCustomerReplyToTelegram(db: Db, { ticket, chatId, reply, deps = {} }: Unchecked = {}) {
+async function deliverCustomerReplyToTelegram(
+  db: Db,
+  { ticket, chatId, reply, replyToTelegramMessageId, deps = {} }: Unchecked = {}
+) {
   const text = String(reply || '').trim();
   if (!db || !text) return { sent: false, reason: 'no-reply' };
   const session =
@@ -73,17 +76,27 @@ async function deliverCustomerReplyToTelegram(db: Db, { ticket, chatId, reply, d
     getTelegramTicketSessionByChatId(db, chatId || ticket?.chat_id);
   if (!session?.telegramId) return { sent: false, reason: 'no-session' };
 
+  const replyToId = Number(replyToTelegramMessageId);
+  const sendOptions: Unchecked = {};
+  if (Number.isInteger(replyToId) && replyToId > 0) {
+    sendOptions.reply_to_message_id = replyToId;
+  }
+
   const send =
     deps.sendTelegramCustomerReply ||
-    (async (telegramId?: any, body?: any) => {
+    (async (telegramId?: any, body?: any, options?: any) => {
       const { getOutboundBot } = (require('../bot/payment-notification') as typeof import('../bot/payment-notification'));
       const bot = getOutboundBot();
       if (!bot) throw new Error('no_bot');
-      await bot.sendMessage(telegramId, body);
+      const opts =
+        options && typeof options === 'object' && Object.keys(options).length
+          ? options
+          : undefined;
+      await bot.sendMessage(telegramId, body, opts);
     });
 
   try {
-    await send(session.telegramId, text);
+    await send(session.telegramId, text, sendOptions);
     return { sent: true, telegramId: session.telegramId };
   } catch (error: any) {
     console.error(

@@ -184,6 +184,16 @@ export function chatMessageSearchText(message: ChatMessage): string {
   return String(message.display_text || message.text || "").trim();
 }
 
+export function canReplyToTelegramClientMessage(message: ChatMessage): boolean {
+  return Boolean(message?.can_telegram_reply);
+}
+
+export function truncateChatReplyPreview(text: string, maxLength = 120): string {
+  const value = String(text || "").trim().replace(/\s+/g, " ");
+  if (value.length <= maxLength) return value;
+  return `${value.slice(0, Math.max(0, maxLength - 1))}…`;
+}
+
 export function findChatMessageMatchIds(messages: ChatMessage[], query: string): string[] {
   const needle = String(query || "").trim().toLowerCase();
   if (!needle) return [];

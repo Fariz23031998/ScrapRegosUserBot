@@ -129,7 +129,7 @@ export function getTicketMessages(id: number, params: { limit: number; offset?: 
 
 export function sendTicketMessage(
   id: number,
-  payload: { text?: string; files?: ChatUploadFile[]; file_ids?: number[] },
+  payload: { text?: string; files?: ChatUploadFile[]; file_ids?: number[]; reply_id?: number | string },
 ) {
   return apiFetch<{ id?: number | string; chat_id?: string; file_ids?: number[]; message?: ChatMessage }>(
     `/bot-admin/api/tickets/${id}/messages`,

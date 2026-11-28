@@ -97,18 +97,33 @@ describe('admin orders API', () => {
   let server: any;
   let previousEnv: any;
 
+  let originalFetch: any;
+
   before(() => {
     previousEnv = {
       BOT_ADMIN_LOGIN: process.env.BOT_ADMIN_LOGIN,
       BOT_ADMIN_PASSWORD: process.env.BOT_ADMIN_PASSWORD,
       PUBLIC_BASE_URL: process.env.PUBLIC_BASE_URL,
+      PAYME_MERCHANT_ID: process.env.PAYME_MERCHANT_ID,
+      PAYME_SECRET_KEY: process.env.PAYME_SECRET_KEY,
+      PAYME_TEST_KEY: process.env.PAYME_TEST_KEY,
+      PAYME_TEST_MODE: process.env.PAYME_TEST_MODE,
+      ENABLE_DIRECT_PAYME_LINKS: process.env.ENABLE_DIRECT_PAYME_LINKS,
+      ENABLE_CLICK_PAYMENT: process.env.ENABLE_CLICK_PAYMENT,
     };
     process.env.BOT_ADMIN_LOGIN = 'admin';
     process.env.BOT_ADMIN_PASSWORD = 'test-password';
     process.env.PUBLIC_BASE_URL = 'http://127.0.0.1';
+    process.env.PAYME_MERCHANT_ID = 'test-merchant';
+    process.env.PAYME_SECRET_KEY = 'test-secret';
+    process.env.PAYME_TEST_KEY = 'test-key';
+    process.env.PAYME_TEST_MODE = '1';
+    process.env.ENABLE_CLICK_PAYMENT = '0';
+    originalFetch = global.fetch;
   });
 
   after(() => {
+    global.fetch = originalFetch;
     for (const [key, value] of Object.entries(previousEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value as any;
@@ -116,6 +131,7 @@ describe('admin orders API', () => {
   });
 
   beforeEach(async () => {
+    global.fetch = originalFetch;
     if (server) {
       await new Promise<any>((resolve?: any) => server.close(resolve));
       server = null;
@@ -826,5 +842,140 @@ describe('admin orders API', () => {
     assert.equal(body.order.telegram_id, other.telegramId);
     assert.equal(getOrderById(db, order!.id)!.telegram_id, other.telegramId);
     assert.equal(getOrderById(db, order!.id)!.bot_user_phone, other.employee.phone);
+  });
+
+  it('checks Payme receipt status and marks paid when receipt is paid', async () => {
+    const actor = await loginEmployee({ orders_read: 1 });
+    const order = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: actor.telegramId,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234580',
+      amount: 21000,
+      paymentProvider: 'payme',
+    });
+    setOrderPaymeReceiptId(db, order!.id, 'receipt-paid-check', Date.now());
+
+    (global as any).fetch = async () => ({
+      ok: true,
+      async json() {
+        return { result: { state: 4 } };
+      },
+    });
+
+    const res = await request(server, 'POST', `/bot-admin/api/orders/${order!.id}/check-payme`, {
+      headers: { Cookie: actor.cookie },
+    });
+    assert.equal(res.statusCode, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.ok, true);
+    assert.equal(body.status, 'paid');
+    assert.equal(body.message, 'Оплата подтверждена');
+    assert.equal(body.order.status, 'paid');
+    assert.equal(getOrderById(db, order!.id)!.status, 'paid');
+  });
+
+  it('keeps pending when Payme receipt is still open', async () => {
+    const actor = await loginEmployee({ orders_read: 1 });
+    const order = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: actor.telegramId,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234581',
+      amount: 22000,
+      paymentProvider: 'payme',
+    });
+    setOrderPaymeReceiptId(db, order!.id, 'receipt-open-check', Date.now());
+
+    (global as any).fetch = async () => ({
+      ok: true,
+      async json() {
+        return { result: { state: 0 } };
+      },
+    });
+
+    const res = await request(server, 'POST', `/bot-admin/api/orders/${order!.id}/check-payme`, {
+      headers: { Cookie: actor.cookie },
+    });
+    assert.equal(res.statusCode, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.status, 'pending');
+    assert.equal(body.message, 'Оплата ещё не поступила');
+    assert.equal(getOrderById(db, order!.id)!.status, 'pending');
+  });
+
+  it('reports missing Payme receipt without calling Payme', async () => {
+    const actor = await loginEmployee({ orders_read: 1 });
+    const order = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: actor.telegramId,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234582',
+      amount: 23000,
+      paymentProvider: 'payme',
+    });
+
+    let fetchCalled = false;
+    (global as any).fetch = async () => {
+      fetchCalled = true;
+      throw new Error('Payme must not be called');
+    };
+
+    const res = await request(server, 'POST', `/bot-admin/api/orders/${order!.id}/check-payme`, {
+      headers: { Cookie: actor.cookie },
+    });
+    assert.equal(res.statusCode, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.status, 'pending');
+    assert.equal(body.receiptId, null);
+    assert.equal(body.message, 'Нет чека Payme для проверки');
+    assert.equal(fetchCalled, false);
+    assert.equal(body.order.has_payme_receipt, false);
+  });
+
+  it('denies check-payme without orders_read', async () => {
+    const denied = await loginEmployee({ open_admin_dashboard: 1 });
+    const order = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: denied.telegramId,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234583',
+      amount: 24000,
+    });
+    setOrderPaymeReceiptId(db, order!.id, 'receipt-forbidden', Date.now());
+
+    const res = await request(server, 'POST', `/bot-admin/api/orders/${order!.id}/check-payme`, {
+      headers: { Cookie: denied.cookie },
+    });
+    assert.equal(res.statusCode, 403);
+  });
+
+  it('exposes has_payme_receipt on pending order list rows', async () => {
+    const cookie = await loginPassword();
+    const withReceipt = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: 1001,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234584',
+      amount: 25000,
+    });
+    setOrderPaymeReceiptId(db, withReceipt!.id, 'receipt-list-1', Date.now());
+    const withoutReceipt = createOrder(db, {
+      id: crypto.randomUUID(),
+      telegramId: 1001,
+      botUserPhone: '998901111111',
+      clientPhone: '998901234585',
+      amount: 26000,
+    });
+
+    const list = await request(server, 'GET', '/bot-admin/api/orders?status=pending', {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(list.statusCode, 200);
+    const body = JSON.parse(list.body);
+    const withRow = body.orders.find((item?: any) => item.id === withReceipt!.id);
+    const withoutRow = body.orders.find((item?: any) => item.id === withoutReceipt!.id);
+    assert.equal(withRow.has_payme_receipt, true);
+    assert.equal(withoutRow.has_payme_receipt, false);
   });
 });

@@ -1,3 +1,4 @@
+import type { Unchecked } from '../types/unchecked';
 import type { Db } from '../types/db';
 import type { Response } from 'express';
 import express from 'express';
@@ -33,7 +34,7 @@ import { registerBotAdminUserRoutes } from './bot-admin-routes-users';
 import { registerBotAdminEmployeeQuickTextRoutes } from './bot-admin-routes-employee-quick-texts';
 import { registerBotAdminPageRoutes } from './bot-admin-routes-pages';
 
-function createBotAdminRouter(db: Db) {
+function createBotAdminRouter(db: Db, options: { telegramReplyDeps?: Unchecked } = {}) {
   const router = express.Router();
   const publicDir = botAdminPublicDir();
   const reactUiDistDir = botAdminUiDistDir();
@@ -137,6 +138,7 @@ function createBotAdminRouter(db: Db) {
     cacheTicketRecordingUrl,
     getCachedTicketRecordingUrl,
     resolveRecordingUrlFromStore,
+    telegramReplyDeps: options.telegramReplyDeps,
   };
 
   registerBotAdminLoginRoutes(router, deps);

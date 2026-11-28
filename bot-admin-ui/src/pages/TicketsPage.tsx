@@ -31,6 +31,7 @@ import TicketBoard from "../components/TicketBoard";
 import TicketCards, { TicketRecordingControl } from "../components/TicketCards";
 import TicketParticipantsPicker from "../components/TicketParticipantsPicker";
 import { PeriodFilterButton, TicketPeriodModal } from "../components/TicketPeriodModal";
+import { useToast } from "../contexts/ToastContext";
 import { useAuth } from "../hooks/useAuth";
 import { COMPACT_LAYOUT_QUERY, useMediaQuery } from "../hooks/useMediaQuery";
 import { usePagedInfiniteQuery } from "../hooks/usePagedInfiniteQuery";
@@ -365,6 +366,7 @@ export default function TicketsPage() {
   const stickyHeadRef = useRef<HTMLDivElement>(null);
   useStickyOffsetVar(stickyHeadRef);
   const { hasPermission, actor } = useAuth();
+  const { pushToast } = useToast();
   const { dateTimeFormat, ticketPeriodDays, ticketOpenTarget } = useUiPreferences();
   const openTicket = useCallback(
     (ticketId: string | number) => {
@@ -388,7 +390,6 @@ export default function TicketsPage() {
   const [periodReady, setPeriodReady] = useState(false);
   const [periodMode, setPeriodMode] = useState<StoredTicketPeriod["mode"]>("preference");
   const filtersReady = actorFiltersReady && periodReady;
-  const [successMessage, setSuccessMessage] = useState("");
   const [boardError, setBoardError] = useState("");
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -849,7 +850,6 @@ export default function TicketsPage() {
         <p className="message error">{(ticketsQuery.error as Error).message}</p>
       ) : null}
       {boardError ? <p className="message error">{boardError}</p> : null}
-      {successMessage ? <p className="message success">{successMessage}</p> : null}
 
       <div className="tickets-sticky-head" ref={stickyHeadRef}>
         <form
@@ -1105,7 +1105,7 @@ export default function TicketsPage() {
           onClose={() => setOrderTicket(null)}
           onSuccess={(message) => {
             setOrderTicket(null);
-            setSuccessMessage(message);
+            pushToast({ message, tone: "success" });
             void queryClient.invalidateQueries({ queryKey: ["tickets"] });
           }}
         />

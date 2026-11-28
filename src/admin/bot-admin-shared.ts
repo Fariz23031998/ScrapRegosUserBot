@@ -419,6 +419,7 @@ export function mapAdminOrderRow(order?: any) {
   let paymentLinkExpired: boolean | null = null;
   let paymeReceiptCreatedAt: number | null = null;
 
+  let hasPaymeReceipt: boolean | null = null;
   if (isPending) {
     const { formatPaymentShareUrl } = require('../payments/payments-api') as typeof import('../payments/payments-api');
     const { isReceiptStale } = require('../payments/payme-receipts') as typeof import('../payments/payme-receipts');
@@ -426,6 +427,7 @@ export function mapAdminOrderRow(order?: any) {
     paymeReceiptCreatedAt =
       order.payme_receipt_created_at != null ? Number(order.payme_receipt_created_at) || null : null;
     paymentLinkExpired = !order.payme_receipt_id || isReceiptStale(order);
+    hasPaymeReceipt = Boolean(order.payme_receipt_id);
   }
 
   return {
@@ -449,6 +451,7 @@ export function mapAdminOrderRow(order?: any) {
     payment_page_url: paymentPageUrl,
     payment_link_expired: paymentLinkExpired,
     payme_receipt_created_at: paymeReceiptCreatedAt,
+    has_payme_receipt: hasPaymeReceipt,
   };
 }
 

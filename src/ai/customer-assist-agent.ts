@@ -13,7 +13,12 @@ import { listClientTicketSummaries } from '../db/ticket-summaries';
 import { formatPriorSummariesForPrompt, resolveTicketClientId } from './ticket-period';
 import { historyHasAudioTranscript, historyHasVisionParts } from './chat-media';
 import { buildUploadedMessageContent, toModelHistory } from './chat-uploads';
-import { loadCustomerAgentChatContext, formatMessageText, resolveAiAuthorUserId } from './customer-agent';
+import {
+  loadCustomerAgentChatContext,
+  formatMessageText,
+  resolveAiAuthorUserId,
+  deliverCustomerReplyToTelegram,
+} from './customer-agent';
 import { getOrCreateTicketAssistSession, listTicketAssistMessages, addTicketAssistMessage } from '../db/ticket-assist-sessions';
 
 const inflightSessions: Set<any> = new Set();
@@ -125,6 +130,7 @@ async function assembleTicketAssistPrompt({
         deps: { ...deps, transcribeModel: settings.transcribeModel },
       }),
       createReplyToCustomerTool({
+        db,
         ticket,
         chatId,
         deps,
@@ -195,11 +201,12 @@ async function loadTicketAssistSession({ db, userId, ticketId, sessionId, reset 
 }
 
 async function sendAssistCustomerReply({
+  db,
   ticket,
   chatId,
   text,
   deps = {},
-}: Unchecked = {}): Promise<{ ok: true; reply: string } | { ok: false; error: string }> {
+}: Unchecked = {}): Promise<{ ok: true; reply: string; telegram_sent?: boolean } | { ok: false; error: string }> {
   const reply = truncateText(text);
   if (!reply) return { ok: false, error: 'empty_text' };
   const id = String(chatId || ticket?.chat_id || '').trim();
@@ -236,10 +243,29 @@ async function sendAssistCustomerReply({
     return { ok: false, error: error.message || 'send-failed' };
   }
 
-  return { ok: true, reply };
+  let telegramSent = false;
+  if (db) {
+    try {
+      const telegram = await deliverCustomerReplyToTelegram(db, {
+        ticket,
+        chatId: id,
+        reply,
+        deps,
+      });
+      telegramSent = Boolean(telegram?.sent);
+    } catch (telegramError: any) {
+      console.error(
+        `[telegram-ticket] assist reply bridge failed ticket=${ticket.id}:`,
+        telegramError?.message || telegramError
+      );
+    }
+  }
+
+  return { ok: true, reply, telegram_sent: telegramSent };
 }
 
 function createReplyToCustomerTool({
+  db,
   ticket,
   chatId,
   deps = {},
@@ -266,7 +292,7 @@ function createReplyToCustomerTool({
         return { ok: true, pending_confirmation: true, text: reply };
       }
 
-      const sent = await sendAssistCustomerReply({ ticket, chatId, text: reply, deps });
+      const sent = await sendAssistCustomerReply({ db, ticket, chatId, text: reply, deps });
       if (!sent.ok) return { ok: false, error: sent.error };
 
       onSent?.(sent.reply);
@@ -301,7 +327,7 @@ async function confirmTicketAssistCustomerReply({
     ticketId: ticket.id,
   });
   const chatId = ticket.chat_id != null ? String(ticket.chat_id).trim() : '';
-  const sent = await sendAssistCustomerReply({ ticket, chatId, text: reply, deps });
+  const sent = await sendAssistCustomerReply({ db, ticket, chatId, text: reply, deps });
   if (!sent.ok) {
     const error = new Error(sent.error);
     (error as any).assistSendError = sent.error;

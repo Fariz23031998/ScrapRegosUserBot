@@ -4,6 +4,7 @@ import type TelegramBot from 'node-telegram-bot-api';
 import { loadTelegramTicketSettings, isTelegramTicketConfigured, DEFAULT_SUBJECT, MAX_SUBJECT_LENGTH } from './telegram-ticket-settings';
 import { resolveRegosClient } from './regos-client-resolve';
 import { getTelegramTicketSession, upsertTelegramTicketSession, clearTelegramTicketSession } from '../db/telegram-ticket-sessions';
+import { upsertTelegramChatMessageMap } from '../db/telegram-chat-message-map';
 import { RegosCrmError, createTicket, findTicketById, setTicketParticipants, normalizeParticipantUserIds, addTicketMessage, ensureTicketParticipant, getTicketMessages } from '../integrations/regos-crm';
 import { handleCustomerChatMessage, markCustomerMessageProcessed, resolveAiAuthorUserId } from '../ai/customer-agent';
 import { setBotUserRegosClientId } from '../db/bot-users-db';
@@ -305,6 +306,29 @@ async function handleCustomerQuestionMessage(bot: TelegramBot, msg: any, botUser
       fileIds,
       deps,
     });
+    const telegramMessageId = Number(msg.message_id);
+    if (
+      messageId &&
+      Number.isInteger(telegramMessageId) &&
+      telegramMessageId > 0
+    ) {
+      try {
+        const upsertMap = deps.upsertTelegramChatMessageMap || upsertTelegramChatMessageMap;
+        upsertMap(db, {
+          regosMessageId: messageId,
+          regosChatId: ticket.chat_id,
+          ticketId: ticket.id,
+          telegramChatId: msg.chat?.id ?? msg.from?.id,
+          telegramMessageId,
+          direction: 'inbound',
+        });
+      } catch (error: any) {
+        console.warn(
+          '[telegram-ticket] failed to store telegram message map:',
+          error?.message || error
+        );
+      }
+    }
     const markProcessed = deps.markCustomerMessageProcessed || markCustomerMessageProcessed;
 
     const runAgent = deps.handleCustomerChatMessage || handleCustomerChatMessage;

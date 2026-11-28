@@ -7,7 +7,7 @@ import { getSessionActor, actorHasPermission, requireRight } from './bot-admin-a
 import { RegosCrmError, getClientById, editClient, createTicket, editTicket, setTicketStatus, setTicketResponsible, setTicketParticipants, normalizeParticipantUserIds, participantUserIdsEqual, findTicketById } from '../integrations/regos-crm';
 import { listLinksByClient, addLink as addClientFirmLink, removeLink as removeClientFirmLink, getLinkById } from '../db/client-firm-links';
 import { ticketEventHub } from './ticket-events';
-import { auditAdminChange } from './bot-admin-shared';
+import { auditAdminChange, resolveSessionRegosUserId } from './bot-admin-shared';
 
 export function registerBotAdminClientRoutes(router: any, deps: { db: Db; cacheTicketRecordingUrl: (ticket?: any) => any }) {
   const { db, cacheTicketRecordingUrl } = deps;
@@ -288,16 +288,39 @@ export function registerBotAdminClientRoutes(router: any, deps: { db: Db; cacheT
         }
 
         await editTicket(current.id, scalarChanges);
-        if (
+
+        const bodySetsResponsible =
           Object.hasOwn(body, 'responsible_user_id') &&
-          Number(body.responsible_user_id) !== Number(current.responsible_user_id)
-        ) {
+          Number(body.responsible_user_id) !== Number(current.responsible_user_id);
+        if (bodySetsResponsible) {
           await setTicketResponsible(current.id, body.responsible_user_id);
         }
-        if (
+
+        const statusChanging =
           Object.hasOwn(body, 'status') &&
-          String(body.status || '') !== String(current.status || '')
-        ) {
+          String(body.status || '') !== String(current.status || '');
+        const openToWaitingStaff =
+          statusChanging &&
+          String(current.status || '') === 'Open' &&
+          String(body.status || '') === 'WaitingStaff';
+        const currentResponsibleId = Number(current.responsible_user_id);
+        const responsibleEmpty =
+          !Number.isInteger(currentResponsibleId) || currentResponsibleId <= 0;
+        const bodyProvidesResponsible =
+          Object.hasOwn(body, 'responsible_user_id') &&
+          Number.isInteger(Number(body.responsible_user_id)) &&
+          Number(body.responsible_user_id) > 0;
+
+        let autoAssignedResponsibleId: number | null = null;
+        if (openToWaitingStaff && responsibleEmpty && !bodyProvidesResponsible) {
+          const sessionRegosUserId = resolveSessionRegosUserId(db, req);
+          if (sessionRegosUserId) {
+            await setTicketResponsible(current.id, sessionRegosUserId);
+            autoAssignedResponsibleId = sessionRegosUserId;
+          }
+        }
+
+        if (statusChanging) {
           await setTicketStatus(current.id, body.status);
         }
 
@@ -324,17 +347,15 @@ export function registerBotAdminClientRoutes(router: any, deps: { db: Db; cacheT
           before[key] = current[key] ?? null;
           after[key] = ticket[key] ?? scalarChanges[key] ?? null;
         }
-        if (
-          Object.hasOwn(body, 'responsible_user_id') &&
-          Number(body.responsible_user_id) !== Number(current.responsible_user_id)
-        ) {
+        if (bodySetsResponsible || autoAssignedResponsibleId != null) {
           before.responsible_user_id = current.responsible_user_id ?? null;
-          after.responsible_user_id = ticket.responsible_user_id ?? body.responsible_user_id ?? null;
+          after.responsible_user_id =
+            ticket.responsible_user_id ??
+            autoAssignedResponsibleId ??
+            body.responsible_user_id ??
+            null;
         }
-        if (
-          Object.hasOwn(body, 'status') &&
-          String(body.status || '') !== String(current.status || '')
-        ) {
+        if (statusChanging) {
           before.status = current.status ?? null;
           after.status = ticket.status ?? body.status ?? null;
         }

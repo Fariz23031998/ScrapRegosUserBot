@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canReplyToTelegramClientMessage,
   chatFileMimeType,
   chatMessageSearchText,
   findChatMessageMatchIds,
@@ -9,6 +10,7 @@ import {
   nextOlderMessagesOffset,
   recordedVoiceFile,
   splitSearchHighlight,
+  truncateChatReplyPreview,
 } from "./ticket-chat";
 import type { ChatMessage } from "./types";
 
@@ -31,6 +33,18 @@ describe("ticket chat paging", () => {
     const existing = [msg("old", 1), msg("mid", 2), msg("new", 3)];
     const tail = [msg("mid", 2), msg("new", 3), msg("newer", 4)];
     expect(mergeMessages(existing, tail).map((item) => item.id)).toEqual(["old", "mid", "new", "newer"]);
+  });
+});
+
+describe("telegram reply helpers", () => {
+  it("allows reply only when can_telegram_reply is set", () => {
+    expect(canReplyToTelegramClientMessage({ id: "1", can_telegram_reply: true })).toBe(true);
+    expect(canReplyToTelegramClientMessage({ id: "2" })).toBe(false);
+  });
+
+  it("truncates reply preview text", () => {
+    expect(truncateChatReplyPreview("short")).toBe("short");
+    expect(truncateChatReplyPreview("a".repeat(130), 20)).toBe(`${"a".repeat(19)}…`);
   });
 });
 

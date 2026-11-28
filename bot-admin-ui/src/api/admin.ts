@@ -135,6 +135,19 @@ export function regenerateOrderPaymentLink(id: string) {
   });
 }
 
+export function checkOrderPayme(id: string) {
+  return apiFetch<{
+    ok: boolean;
+    status?: string;
+    receiptId?: string | null;
+    receiptState?: number | null;
+    message?: string;
+    order: Order;
+  }>(`/bot-admin/api/orders/${encodeURIComponent(id)}/check-payme`, {
+    method: "POST",
+  });
+}
+
 export function reverseOrderPayment(id: string) {
   return apiFetch<{ ok: boolean; message?: string; order: Order }>(
     `/bot-admin/api/orders/${encodeURIComponent(id)}/reverse-payment`,

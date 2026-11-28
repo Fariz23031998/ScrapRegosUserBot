@@ -374,7 +374,14 @@ describe('ticket AI assist agent', () => {
     const previousAuthor = process.env.AI_REGOS_AUTHOR_USER_ID;
     process.env.AI_REGOS_AUTHOR_USER_ID = '99';
     const posted: any[] = [];
+    const telegramSends: any[] = [];
     try {
+      upsertTelegramTicketSession(database, {
+        telegramId: 777888,
+        ticketId: 42,
+        chatId: 'chat-42',
+        clientId: 5,
+      });
       const session = await loadTicketAssistSession({
         db: database,
         userId: 3,
@@ -392,6 +399,9 @@ describe('ticket AI assist agent', () => {
             posted.push(payload);
             return { ok: true, id: 'sent-2' };
           },
+          sendTelegramCustomerReply: async (telegramId?: any, text?: any) => {
+            telegramSends.push({ telegramId, text });
+          },
         }),
       });
 
@@ -403,6 +413,9 @@ describe('ticket AI assist agent', () => {
       assert.equal(posted[0].text, 'Итоговая цена: 450 000 сум.');
       assert.equal(posted[0].authorEntityType, 'User');
       assert.equal(posted[0].authorEntityId, 99);
+      assert.deepEqual(telegramSends, [
+        { telegramId: 777888, text: 'Итоговая цена: 450 000 сум.' },
+      ]);
     } finally {
       if (previousAuthor === undefined) delete process.env.AI_REGOS_AUTHOR_USER_ID;
       else process.env.AI_REGOS_AUTHOR_USER_ID = previousAuthor;

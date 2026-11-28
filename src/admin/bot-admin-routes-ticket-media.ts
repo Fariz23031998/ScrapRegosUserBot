@@ -14,9 +14,15 @@ import { CHAT_MESSAGE_JSON_LIMIT, parseChatUploadFiles } from '../ai/chat-upload
 import { resolveSessionRegosUserId, buildRegosUserNameMap, auditAdminChange } from './bot-admin-shared';
 import { collectMessageFileIds, isSafeFileUrl, resolveChatFileContentType, fetchUpstreamMedia } from './bot-admin-media';
 import { serveTicketRecordingCached } from './ticket-recording-file-cache';
+import { deliverCustomerReplyToTelegram } from '../ai/customer-agent';
+import { deliverCustomerFilesToTelegram } from '../bot/telegram-ticket-outbound';
+import {
+  getTelegramChatMessageMapByRegosId,
+  listInboundTelegramReplyableMessageIds,
+} from '../db/telegram-chat-message-map';
 
-export function registerBotAdminTicketMediaRoutes(router: any, deps: { db: Db; resolveChatFiles: (chatId?: any, fileIds?: any) => Promise<any>; getCachedChatFile: (fileId?: any) => any; attachPublicFiles: (messages?: any, filesById?: any) => any; cacheTicketRecordingUrl: (ticket?: any) => any; resolveRecordingUrlFromStore: (ticketId?: any) => any }) {
-  const { db, resolveChatFiles, getCachedChatFile, attachPublicFiles, cacheTicketRecordingUrl, resolveRecordingUrlFromStore } = deps;
+export function registerBotAdminTicketMediaRoutes(router: any, deps: { db: Db; resolveChatFiles: (chatId?: any, fileIds?: any) => Promise<any>; getCachedChatFile: (fileId?: any) => any; attachPublicFiles: (messages?: any, filesById?: any) => any; cacheTicketRecordingUrl: (ticket?: any) => any; resolveRecordingUrlFromStore: (ticketId?: any) => any; telegramReplyDeps?: Unchecked }) {
+  const { db, resolveChatFiles, getCachedChatFile, attachPublicFiles, cacheTicketRecordingUrl, resolveRecordingUrlFromStore, telegramReplyDeps } = deps;
   router.get('/api/tickets/:id/recording', requireRight(db, 'tickets_read'), async (req: Request, res: Response) => {
     const abortController = new AbortController();
     res.on('close', () => {
@@ -110,9 +116,20 @@ export function registerBotAdminTicketMediaRoutes(router: any, deps: { db: Db; r
         console.error('Get ticket chat user names error:', userError);
       }
 
-      const messages = enrichChatMessages(attachPublicFiles(page.result, filesById), {
+      const enriched = enrichChatMessages(attachPublicFiles(page.result, filesById), {
         ticketId: ticket.id,
         userNames,
+      });
+      let replyableIds: Set<string> = new Set();
+      try {
+        replyableIds = listInboundTelegramReplyableMessageIds(db, chatId);
+      } catch (mapError: any) {
+        console.error('Get ticket telegram reply map error:', mapError);
+      }
+      const messages = (enriched || []).map((message?: any) => {
+        const id = message?.id != null ? String(message.id).trim() : '';
+        if (!id || !replyableIds.has(id)) return message;
+        return { ...message, can_telegram_reply: true };
       });
       const total = Number(page.total) || messages.length;
       const nextOffset = Math.max(
@@ -215,13 +232,75 @@ export function registerBotAdminTicketMediaRoutes(router: any, deps: { db: Db; r
           }
         }
 
+        const replyIdRaw = req.body?.reply_id ?? req.body?.replyId;
+        const replyId =
+          replyIdRaw == null || replyIdRaw === ''
+            ? null
+            : String(replyIdRaw).trim() || null;
+
+        let replyToTelegramMessageId: number | null = null;
+        if (replyId) {
+          try {
+            const mapped = getTelegramChatMessageMapByRegosId(db, replyId);
+            const tgMsgId = Number(mapped?.telegramMessageId);
+            if (Number.isInteger(tgMsgId) && tgMsgId > 0) {
+              replyToTelegramMessageId = tgMsgId;
+            } else {
+              console.info(
+                `[telegram-ticket] reply_id=${replyId} has no telegram map ticket=${ticket.id}`
+              );
+            }
+          } catch (mapError: any) {
+            console.error(
+              `[telegram-ticket] reply map lookup failed ticket=${ticket.id}:`,
+              mapError?.message || mapError
+            );
+          }
+        }
+
         const created = await addTicketMessage({
           chatId,
           text,
           fileIds,
+          replyId,
           authorEntityId: regosUserId,
           authorEntityType: 'User',
         });
+        let telegramSent = false;
+        if (text) {
+          try {
+            const telegram = await deliverCustomerReplyToTelegram(db, {
+              ticket,
+              chatId,
+              reply: text,
+              replyToTelegramMessageId,
+              deps: telegramReplyDeps || {},
+            });
+            telegramSent = Boolean(telegram?.sent);
+          } catch (telegramError: any) {
+            console.error(
+              `[telegram-ticket] staff reply bridge failed ticket=${ticket.id}:`,
+              telegramError?.message || telegramError
+            );
+          }
+        }
+        if (files.length) {
+          try {
+            const telegramFiles = await deliverCustomerFilesToTelegram(db, {
+              ticket,
+              chatId,
+              files,
+              replyToTelegramMessageId,
+              deps: telegramReplyDeps || {},
+            });
+            telegramSent = telegramSent || Boolean(telegramFiles?.sent);
+          } catch (telegramError: any) {
+            console.error(
+              `[telegram-ticket] staff file bridge failed ticket=${ticket.id}:`,
+              telegramError?.message || telegramError
+            );
+          }
+        }
         auditAdminChange(db, req, {
           entityType: 'ticket',
           entityId: ticket.id,
@@ -234,6 +313,8 @@ export function registerBotAdminTicketMediaRoutes(router: any, deps: { db: Db; r
               message_id: created.id,
               text_preview: text.slice(0, 120),
               file_ids: fileIds,
+              reply_id: replyId,
+              telegram_sent: telegramSent,
             },
           }),
         });
@@ -241,6 +322,7 @@ export function registerBotAdminTicketMediaRoutes(router: any, deps: { db: Db; r
           id: created.id,
           chat_id: chatId,
           author_entity_id: regosUserId,
+          telegram_sent: telegramSent,
         };
         if (fileIds.length) {
           payload.file_ids = fileIds;

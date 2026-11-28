@@ -253,6 +253,7 @@ const ACTION_LABELS = {
   auto_link_regos: 'Автопривязка REGOS',
   deactivate: 'Деактивация',
   renotify: 'Повторное уведомление',
+  check_payme: 'Проверка оплаты Payme',
   paid_cash: 'Оплата наличными',
   delete_unpaid: 'Удаление неоплаченного',
   delete_cash: 'Удаление наличных',

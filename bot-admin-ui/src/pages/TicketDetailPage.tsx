@@ -8,8 +8,10 @@ import {
   MessageSquare,
   Paperclip,
   Pencil,
+  Reply,
   ShoppingCart,
   Sparkles,
+  X,
 } from "lucide-react";
 import {
   useCallback,
@@ -48,6 +50,7 @@ import QuickTextPicker from "../components/QuickTextPicker";
 import TicketAiAssistModal from "../components/TicketAiAssistModal";
 import TicketParticipantsPicker from "../components/TicketParticipantsPicker";
 import { useConfirm } from "../contexts/ConfirmContext";
+import { useToast } from "../contexts/ToastContext";
 import { useAuth } from "../hooks/useAuth";
 import { useChatEvents, type ChatStreamEvent } from "../hooks/useChatEvents";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -56,10 +59,12 @@ import {
   CHAT_PAGE_LIMIT,
   MAX_CHAT_FILE_BYTES,
   MAX_CHAT_FILES,
+  canReplyToTelegramClientMessage,
   chatAuthorBadge,
   chatFileDisplayName,
   chatFileHasMetadata,
   chatMessageClass,
+  chatMessageSearchText,
   fileExtension,
   fileToBase64,
   filesFromDataTransfer,
@@ -71,6 +76,7 @@ import {
   mergeMessages,
   nextOlderMessagesOffset,
   splitSearchHighlight,
+  truncateChatReplyPreview,
 } from "../lib/ticket-chat";
 import {
   directionLabel,
@@ -319,12 +325,14 @@ function ChatMessageItem({
   searchQuery = "",
   searchHit = false,
   searchActive = false,
+  onReply,
 }: {
   ticketId: number;
   message: ChatMessage;
   searchQuery?: string;
   searchHit?: boolean;
   searchActive?: boolean;
+  onReply?: (message: ChatMessage) => void;
 }) {
   const messageType = String(message.message_type || "");
   const isSystem = messageType === "System" || Boolean(message.is_system);
@@ -339,6 +347,7 @@ function ChatMessageItem({
       : (Array.isArray(message.file_ids) ? message.file_ids : []).map((fid) => ({ id: fid }));
   const bodyText = String(message.display_text || message.text || "").trim();
   const replyText = message.replay_text || (message.reply_id != null ? `Ответ на ${message.reply_id}` : "");
+  const canReply = Boolean(onReply) && canReplyToTelegramClientMessage(message);
   const dayLabel = formatMessageDayLabel(message);
   const className = [
     chatMessageClass(message),
@@ -373,6 +382,18 @@ function ChatMessageItem({
                 ? formatUnix(Math.floor(new Date(message.created_at).getTime() / 1000))
                 : "—"}
           </time>
+          {canReply ? (
+            <button
+              type="button"
+              className="ticket-chat__reply-btn"
+              title="Ответить"
+              aria-label="Ответить"
+              onClick={() => onReply?.(message)}
+            >
+              <Reply size={14} aria-hidden="true" />
+              <span>Ответить</span>
+            </button>
+          ) : null}
         </div>
         {replyText ? <div className="ticket-chat__reply">{replyText}</div> : null}
         {bodyText ? (
@@ -1207,6 +1228,7 @@ export default function TicketDetailPage() {
   const { id } = useParams();
   const ticketId = Number(id);
   const { hasPermission } = useAuth();
+  const { pushToast } = useToast();
   useUiPreferences();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
@@ -1232,6 +1254,7 @@ export default function TicketDetailPage() {
   const [chatBusy, setChatBusy] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [messageText, setMessageText] = useState("");
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [pendingFiles, setPendingFiles] = useState<PendingChatFile[]>([]);
   const [dropActive, setDropActive] = useState(false);
   const [sendBusy, setSendBusy] = useState(false);
@@ -1689,6 +1712,7 @@ export default function TicketDetailPage() {
     setChatHasOlder(false);
     setChatId(null);
     setMessageText("");
+    setReplyTarget(null);
     setScrollDateLabel("");
     setScrollDateVisible(false);
     scrollDateLabelRef.current = "";
@@ -1797,8 +1821,14 @@ export default function TicketDetailPage() {
           mime_type: item.file.type || undefined,
         })),
       );
-      await sendTicketMessage(ticketId, { text, files });
+      const replyId = replyTarget?.id;
+      await sendTicketMessage(ticketId, {
+        text,
+        files,
+        ...(replyId != null && replyId !== "" ? { reply_id: replyId } : {}),
+      });
       setMessageText("");
+      setReplyTarget(null);
       clearPendingFiles();
       await refreshChatTail();
       setChatStatus(null);
@@ -1983,11 +2013,42 @@ export default function TicketDetailPage() {
                     searchQuery={chatSearchNeedle}
                     searchHit={searchHit}
                     searchActive={searchActive}
+                    onReply={(target) => {
+                      setReplyTarget(target);
+                      if (isMobile) setView("chat");
+                    }}
                   />
                 );
               })
             )}
           </div>
+
+          {chatId && replyTarget ? (
+            <div className="ticket-chat__compose-reply" role="status">
+              <div className="ticket-chat__compose-reply-body">
+                <span className="ticket-chat__compose-reply-label">Ответ на сообщение</span>
+                <span className="ticket-chat__compose-reply-author">
+                  {replyTarget.author_entity_name ||
+                    replyTarget.author_name ||
+                    (replyTarget.author_entity_id != null
+                      ? `ID ${replyTarget.author_entity_id}`
+                      : "Клиент")}
+                </span>
+                <span className="ticket-chat__compose-reply-text">
+                  {truncateChatReplyPreview(chatMessageSearchText(replyTarget)) || "Вложение"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn-icon ticket-chat__compose-reply-clear"
+                aria-label="Отменить ответ"
+                title="Отменить ответ"
+                onClick={() => setReplyTarget(null)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
 
           {chatId ? (
             <ChatCompose
@@ -2201,7 +2262,7 @@ export default function TicketDetailPage() {
         open={orderOpen}
         onClose={() => setOrderOpen(false)}
         onSuccess={(message) => {
-          setSuccess(message);
+          pushToast({ message, tone: "success" });
           setError("");
         }}
       />

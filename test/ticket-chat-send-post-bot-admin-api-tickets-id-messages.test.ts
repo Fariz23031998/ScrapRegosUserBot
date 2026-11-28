@@ -12,6 +12,8 @@ import { createEmployeeUser, setBotUserRegosLink } from '../src/db/bot-users-db'
 import { createBotAdminRouter } from '../src/admin/bot-admin';
 import { RegosCrmError, addTicketMessage, addChatFile } from '../src/integrations/regos-crm';
 import { formatSystemChatMessage, enrichChatMessages } from '../src/admin/chat-system-message';
+import { upsertTelegramTicketSession } from '../src/db/telegram-ticket-sessions';
+import { upsertTelegramChatMessageMap } from '../src/db/telegram-chat-message-map';
 import { mockRegos } from './ticket-chat-send-helpers';
 
 function makeTempDbPath() {
@@ -219,6 +221,7 @@ describe('POST /bot-admin/api/tickets/:id/messages', () => {
         id: 'msg-42',
         chat_id: 'chat-uuid-42',
         author_entity_id: 27,
+        telegram_sent: false,
       });
       assert.deepEqual(setParticipantsBody, {
         id: 42,
@@ -457,6 +460,241 @@ describe('POST /bot-admin/api/tickets/:id/messages', () => {
         { Cookie: cookie }
       );
       assert.equal(missing.statusCode, 404);
+    } finally {
+      await new Promise<any>((resolve?: any) => server.close(resolve));
+    }
+  });
+
+  it('bridges text replies to Telegram when a ticket session exists', async () => {
+    const telegramSends: any[] = [];
+    mockRegos({
+      ticket: {
+        id: 42,
+        subject: 'Help',
+        status: 'Open',
+        chat_id: 'chat-uuid-42',
+        responsible_user_id: 27,
+        participant_user_ids: [27],
+      },
+      addResult: { new_id: 'msg-tg-42' },
+    });
+
+    upsertTelegramTicketSession(db, {
+      telegramId: 555001,
+      ticketId: 42,
+      chatId: 'chat-uuid-42',
+      clientId: 10,
+    });
+
+    const app = express();
+    app.use(
+      '/bot-admin',
+      createBotAdminRouter(db, {
+        telegramReplyDeps: {
+          sendTelegramCustomerReply: async (telegramId?: any, text?: any) => {
+            telegramSends.push({ telegramId, text });
+          },
+        },
+      })
+    );
+    const server = await new Promise<any>((resolve?: any) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const { cookie } = await loginWithTicketsRead(server, { regosUserId: 27 });
+      const res = await postJson(
+        server,
+        '/bot-admin/api/tickets/42/messages',
+        { text: 'Ответ клиенту в Telegram' },
+        { Cookie: cookie }
+      );
+      assert.equal(res.statusCode, 201);
+      assert.deepEqual(JSON.parse(res.body), {
+        id: 'msg-tg-42',
+        chat_id: 'chat-uuid-42',
+        author_entity_id: 27,
+        telegram_sent: true,
+      });
+      assert.deepEqual(telegramSends, [
+        { telegramId: 555001, text: 'Ответ клиенту в Telegram' },
+      ]);
+    } finally {
+      await new Promise<any>((resolve?: any) => server.close(resolve));
+    }
+  });
+
+  it('skips Telegram bridge when no ticket session exists', async () => {
+    const telegramSends: any[] = [];
+    mockRegos({
+      ticket: {
+        id: 42,
+        subject: 'Help',
+        status: 'Open',
+        chat_id: 'chat-uuid-42',
+        responsible_user_id: 27,
+        participant_user_ids: [27],
+      },
+      addResult: { new_id: 'msg-no-session' },
+    });
+
+    const app = express();
+    app.use(
+      '/bot-admin',
+      createBotAdminRouter(db, {
+        telegramReplyDeps: {
+          sendTelegramCustomerReply: async (telegramId?: any, text?: any) => {
+            telegramSends.push({ telegramId, text });
+          },
+        },
+      })
+    );
+    const server = await new Promise<any>((resolve?: any) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const { cookie } = await loginWithTicketsRead(server, { regosUserId: 27 });
+      const res = await postJson(
+        server,
+        '/bot-admin/api/tickets/42/messages',
+        { text: 'Только в REGOS' },
+        { Cookie: cookie }
+      );
+      assert.equal(res.statusCode, 201);
+      assert.equal(JSON.parse(res.body).telegram_sent, false);
+      assert.deepEqual(telegramSends, []);
+    } finally {
+      await new Promise<any>((resolve?: any) => server.close(resolve));
+    }
+  });
+
+  it('passes reply_id to REGOS and reply_to_message_id to Telegram when mapped', async () => {
+    const telegramSends: any[] = [];
+    const added: any[] = [];
+    mockRegos({
+      ticket: {
+        id: 42,
+        subject: 'Help',
+        status: 'Open',
+        chat_id: 'chat-uuid-42',
+        responsible_user_id: 27,
+        participant_user_ids: [27],
+      },
+      addResult: { new_id: 'msg-staff-reply' },
+      onAdd: (body?: any) => added.push(body),
+    });
+
+    upsertTelegramTicketSession(db, {
+      telegramId: 555001,
+      ticketId: 42,
+      chatId: 'chat-uuid-42',
+      clientId: 10,
+    });
+    upsertTelegramChatMessageMap(db, {
+      regosMessageId: 'client-msg-7',
+      regosChatId: 'chat-uuid-42',
+      ticketId: 42,
+      telegramChatId: 555001,
+      telegramMessageId: 777,
+      direction: 'inbound',
+    });
+
+    const app = express();
+    app.use(
+      '/bot-admin',
+      createBotAdminRouter(db, {
+        telegramReplyDeps: {
+          sendTelegramCustomerReply: async (
+            telegramId?: any,
+            text?: any,
+            options?: any
+          ) => {
+            telegramSends.push({ telegramId, text, options });
+          },
+        },
+      })
+    );
+    const server = await new Promise<any>((resolve?: any) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const { cookie } = await loginWithTicketsRead(server, { regosUserId: 27 });
+      const res = await postJson(
+        server,
+        '/bot-admin/api/tickets/42/messages',
+        { text: 'Ответ с цитатой', reply_id: 'client-msg-7' },
+        { Cookie: cookie }
+      );
+      assert.equal(res.statusCode, 201);
+      assert.equal(JSON.parse(res.body).telegram_sent, true);
+      assert.equal(added.length, 1);
+      assert.equal(added[0].reply_id, 'client-msg-7');
+      assert.deepEqual(telegramSends, [
+        {
+          telegramId: 555001,
+          text: 'Ответ с цитатой',
+          options: { reply_to_message_id: 777 },
+        },
+      ]);
+    } finally {
+      await new Promise<any>((resolve?: any) => server.close(resolve));
+    }
+  });
+
+  it('marks inbound telegram-mapped messages as can_telegram_reply on GET', async () => {
+    mockRegos({
+      ticket: {
+        id: 42,
+        subject: 'Help',
+        status: 'Open',
+        chat_id: 'chat-uuid-42',
+        responsible_user_id: 27,
+        participant_user_ids: [27],
+      },
+      messages: [
+        {
+          id: 'client-msg-7',
+          text: 'Привет из Telegram',
+          created_date: 100,
+          author_entity_type: 'Client',
+          message_type: 'Regular',
+        },
+        {
+          id: 'regos-only',
+          text: 'Из REGOS',
+          created_date: 101,
+          author_entity_type: 'Client',
+          message_type: 'Regular',
+        },
+      ],
+    });
+    upsertTelegramChatMessageMap(db, {
+      regosMessageId: 'client-msg-7',
+      regosChatId: 'chat-uuid-42',
+      ticketId: 42,
+      telegramChatId: 555001,
+      telegramMessageId: 777,
+      direction: 'inbound',
+    });
+
+    const app = express();
+    app.use('/bot-admin', createBotAdminRouter(db));
+    const server = await new Promise<any>((resolve?: any) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const { cookie } = await loginWithTicketsRead(server, { regosUserId: 27 });
+      const res = await getPath(server, '/bot-admin/api/tickets/42/messages?limit=50&offset=0', {
+        Cookie: cookie,
+      });
+      assert.equal(res.statusCode, 200);
+      const payload = JSON.parse(res.body.toString('utf8'));
+      const byId = new Map(payload.messages.map((item?: any) => [String(item.id), item]));
+      assert.equal(byId.get('client-msg-7')?.can_telegram_reply, true);
+      assert.equal(byId.get('regos-only')?.can_telegram_reply, undefined);
     } finally {
       await new Promise<any>((resolve?: any) => server.close(resolve));
     }
