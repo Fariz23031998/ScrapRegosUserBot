@@ -25,6 +25,7 @@ TELEGRAM_API_ID=12345678
 TELEGRAM_API_HASH=your_api_hash
 ENABLE_TELEGRAM_MTPROTO=0
 TELEGRAM_MTPROTO_SESSION=
+TELEGRAM_MTPROTO_INTERNAL_TOKEN=replace-with-a-long-random-secret
 ```
 
 3. Log in once with the sender account:
@@ -41,7 +42,16 @@ Enter the phone, the Telegram login code, and 2FA password if enabled. The CLI p
 ENABLE_TELEGRAM_MTPROTO=1
 ```
 
-Active only when `ENABLE_TELEGRAM_MTPROTO=1` and `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, and `TELEGRAM_MTPROTO_SESSION` are all set.
+Active only when `ENABLE_TELEGRAM_MTPROTO=1` and `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_MTPROTO_SESSION`, and `TELEGRAM_MTPROTO_INTERNAL_TOKEN` are all set.
+
+5. Restart **server first**, then bot, so only `scrapregos-server` opens the session:
+
+```bash
+sudo systemctl restart scrapregos-server
+sudo systemctl restart scrapregos-bot
+```
+
+Telegram allows one main connection per auth key. `scrapregos-bot` and `npm run telegram:send` must not open GramJS while the server is running.
 
 ## Test send
 
@@ -50,6 +60,8 @@ npm run telegram:send -- +998901234567 "Test payment link"
 ```
 
 Or set `TELEGRAM_MTPROTO_PHONE` / `TELEGRAM_MTPROTO_TEXT` in `.env`.
+
+`telegram:send` posts to the running payment server (`POST /internal/mtproto/send` on `127.0.0.1:$CLICK_SERVER_PORT`). It does not open a second GramJS client while the owner is up. Direct GramJS is allowed only when the server is stopped **and** `TELEGRAM_MTPROTO_ALLOW_DIRECT=1`.
 
 ## Bot integration
 
@@ -92,9 +104,18 @@ Order log actions:
 3. If that fails (privacy / not found), fall back to `contacts.ImportContacts`, then send.
 4. If no Telegram user is found, the send fails and is logged; GETSMS / gateway are unaffected.
 
+## Session ownership
+
+`scrapregos-server` is the only process that keeps the GramJS connection. Payment sends from the bot, admin UI, and `telegram:send` go through a loopback internal API authenticated with `TELEGRAM_MTPROTO_INTERNAL_TOKEN`.
+
+Do not copy `TELEGRAM_MTPROTO_SESSION` into another running app. A second live connection makes Telegram return `AUTH_KEY_DUPLICATED` and invalidates the session. After that, log in again, update `.env`, and restart server then bot.
+
+On the sender account, Telegram Devices should show the phone plus one Linux session for the owner process.
+
 ## Notes
 
-- Keep the session string secret (same as passwords). It grants full access to the sender account.
+- Keep the session string and `TELEGRAM_MTPROTO_INTERNAL_TOKEN` secret. The session grants full access to the sender account.
 - Flood waits and privacy blocks can cause intermittent failures; retry manually with `telegram:send` when debugging.
 - Prefer a dedicated sender account (not a personal day-to-day phone) so customers see a consistent identity.
 - GramJS package name is `telegram` (archived upstream; still used here). A future migration to `teleproto` is optional.
+- `/internal/mtproto/send` is loopback-only and must not be proxied by nginx.

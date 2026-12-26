@@ -146,77 +146,156 @@ async function waitUntilLeftRegosAuth(page: any, timeoutMs: any = 90000) {
   );
 }
 
-async function performRegosIdLogin(page: any, { phone, password, accountLabel = 'account' }: Unchecked) {
-  const loginLink = page.getByRole('link', { name: /войти через regos/i });
-  if (!(await loginLink.count())) {
-    const screenshot = await saveLoginErrorScreenshot(page, accountLabel);
-    throw new Error(`Regos ID login link not found${screenshot ? ` (screenshot: ${screenshot})` : ''}`);
-  }
-
-  await loginLink.click();
-  // SSO may show the credential form, or silently complete and land on an app page.
-  await page
-    .waitForURL(
-      (url?: any) => url.hostname.includes('auth.regos.uz') || isAuthenticatedAppUrl(url),
-      { timeout: 120000 }
-    )
-    .catch(async () => {
-      await page.waitForLoadState('networkidle', { timeout: 120000 }).catch(() => {});
-    });
-
-  if (!page.url().includes('auth.regos.uz')) {
-    if (isAuthenticatedAppUrl(page.url())) {
-      return; // silent SSO auto-completed login
-    }
-    const screenshot = await saveLoginErrorScreenshot(page, accountLabel);
-    throw new Error(`Expected auth.regos.uz, got ${page.url()}${screenshot ? ` (screenshot: ${screenshot})` : ''}`);
-  }
-
-  await page.locator('#PhoneNumber').fill(phone);
-  await page.locator('#Password').fill(password);
-  await page.getByRole('button', { name: /^войти$/i }).click();
-  await waitUntilLeftRegosAuth(page);
-
-  if (isLoginUrl(page.url())) {
-    const screenshot = await saveLoginErrorScreenshot(page, accountLabel);
-    throw new Error(`Login failed for ${accountLabel}${screenshot ? ` (screenshot: ${screenshot})` : ''}`);
-  }
+/**
+ * Billing 1.29+ SubBilling uses the hosted Regos Account widget + OAuth PKCE
+ * (same flow as vcr1). Start: /account/external-login → auth.regos.uz → /signin-regos.
+ */
+async function startSbExternalLogin(page: any, returnPath: any) {
+  const returnUrl = String(returnPath || '/Partners/Index').startsWith('/')
+    ? String(returnPath || '/Partners/Index')
+    : `/${returnPath}`;
+  const loginUrl = `${SB_BASE_URL}/account/external-login?provider=Regos&returnUrl=${encodeURIComponent(
+    returnUrl
+  )}&ui_locales=ru`;
+  await page.goto(loginUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
 }
 
 /**
- * Probe the Regos session. Reuse when already authenticated; otherwise log in.
+ * Complete sb login from an Account/Login page or auth.regos.uz hop.
+ * Hosted widget «Войти», else external-login; then credential form when shown.
+ */
+async function performSbHostedLogin(
+  page: any,
+  { phone, password, accountLabel = 'account', returnPath = '/Partners/Index' }: Unchecked
+) {
+  const credentials = { phone, password };
+
+  if (isLoginUrl(page.url())) {
+    // Prefer legacy «Войти через Regos» link when still present.
+    const loginLink = page.getByRole('link', { name: /войти через regos/i });
+    if (await loginLink.count()) {
+      await loginLink.click();
+      await page
+        .waitForURL(
+          (url?: any) => {
+            const href = typeof url === 'string' ? url : String(url?.href || url || '');
+            return isRegosAuthUrl(href) || isAuthenticatedAppUrl(href) || !isLoginUrl(href);
+          },
+          { timeout: 120000 }
+        )
+        .catch(async () => {
+          await page.waitForLoadState('networkidle', { timeout: 120000 }).catch(() => {});
+        });
+    } else {
+      // Hosted widget button, else navigate to external-login directly.
+      const signIn = page.getByRole('button', { name: /^войти$/i });
+      if (await signIn.count()) {
+        await signIn.first().click();
+        await page
+          .waitForURL(
+            (next?: any) => {
+              const href = typeof next === 'string' ? next : String(next?.href || next || '');
+              return isRegosAuthUrl(href) || isAuthenticatedAppUrl(href) || !isLoginUrl(href);
+            },
+            { timeout: 20000 }
+          )
+          .catch(() => {});
+      }
+      if (isLoginUrl(page.url())) {
+        await startSbExternalLogin(page, returnPath);
+      }
+    }
+  }
+
+  if (isRegosAuthUrl(page.url())) {
+    const submitted = await completeRegosIdLoginForm(page, credentials);
+    await waitUntilLeftRegosAuth(page, submitted ? 25000 : 90000);
+  }
+
+  if (isLoginUrl(page.url()) || isRegosAuthUrl(page.url())) {
+    const screenshot = await saveLoginErrorScreenshot(page, accountLabel);
+    throw new Error(
+      `Login failed for ${accountLabel}${screenshot ? ` (screenshot: ${screenshot})` : ''}`
+    );
+  }
+}
+
+/** @deprecated Prefer performSbHostedLogin; kept for callers that still name the old helper. */
+async function performRegosIdLogin(page: any, { phone, password, accountLabel = 'account' }: Unchecked) {
+  return performSbHostedLogin(page, { phone, password, accountLabel });
+}
+
+/**
+ * Probe the Regos (sb) session. Reuse when already authenticated; otherwise log in
+ * via Billing 1.29 hosted Regos Account / external-login.
  * Returns { reused: true } when no credential login was needed.
  */
 async function ensureRegosSession(context: any, page: any, { phone, password, accountLabel = 'account' }: Unchecked) {
-  await page.goto(LOGIN_ENTRY_URL, { waitUntil: 'networkidle', timeout: 60000 });
+  await page.goto(LOGIN_ENTRY_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
-  if (!isLoginUrl(page.url())) {
+  if (!isLoginUrl(page.url()) && !isRegosAuthUrl(page.url())) {
     await persistRegosAuthState(context, accountLabel);
     return { reused: true };
   }
 
-  await performRegosIdLogin(page, { phone, password, accountLabel });
+  await performSbHostedLogin(page, {
+    phone,
+    password,
+    accountLabel,
+    returnPath: '/Partners/Index',
+  });
+
+  if (!page.url().includes('/Partners/Index') && !isLoginUrl(page.url()) && !isRegosAuthUrl(page.url())) {
+    await page.goto(LOGIN_ENTRY_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  }
+
+  if (isLoginUrl(page.url()) || isRegosAuthUrl(page.url())) {
+    const screenshot = await saveLoginErrorScreenshot(page, accountLabel);
+    throw new Error(
+      `sb session not available for ${accountLabel}${screenshot ? ` (screenshot: ${screenshot})` : ''}`
+    );
+  }
+
   await persistRegosAuthState(context, accountLabel);
   return { reused: false };
 }
 
 /** @deprecated Prefer ensureRegosSession; kept for callers that only have a page. */
 async function loginWithRegosId(page: any, { phone, password, accountLabel = 'account' }: Unchecked) {
-  await page.goto(LOGIN_ENTRY_URL, { waitUntil: 'networkidle', timeout: 60000 });
+  await page.goto(LOGIN_ENTRY_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
-  if (!isLoginUrl(page.url())) {
+  if (!isLoginUrl(page.url()) && !isRegosAuthUrl(page.url())) {
     return { reused: true };
   }
 
-  await performRegosIdLogin(page, { phone, password, accountLabel });
+  await performSbHostedLogin(page, { phone, password, accountLabel, returnPath: '/Partners/Index' });
   return { reused: false };
 }
 
-async function ensureRegosIndexPage(page: any, indexPath: any, accountLabel: any = 'account') {
+async function ensureRegosIndexPage(
+  page: any,
+  indexPath: any,
+  accountLabel: any = 'account',
+  credentials: any = null
+) {
   const url = `${SB_BASE_URL}${indexPath}`;
-  await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 });
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
-  if (isLoginUrl(page.url())) {
+  if (isLoginUrl(page.url()) || isRegosAuthUrl(page.url())) {
+    if (credentials?.phone && credentials?.password) {
+      await performSbHostedLogin(page, {
+        phone: credentials.phone,
+        password: credentials.password,
+        accountLabel,
+        returnPath: indexPath,
+      });
+      if (!page.url().includes(indexPath) && !isLoginUrl(page.url()) && !isRegosAuthUrl(page.url())) {
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      }
+    }
+  }
+
+  if (isLoginUrl(page.url()) || isRegosAuthUrl(page.url())) {
     const screenshot = await saveLoginErrorScreenshot(page, accountLabel);
     throw new Error(
       `Session expired on ${indexPath} for ${accountLabel}${screenshot ? ` (screenshot: ${screenshot})` : ''}`
@@ -362,6 +441,7 @@ export {
   ensurePartnersIndex,
   ensurePartnerAccountsIndex,
   ensureEasyTradeSession,
+  startSbExternalLogin,
   startVcr1ExternalLogin,
   completeRegosIdLoginForm,
   ensureVcr1PartnersIndex,

@@ -34,6 +34,12 @@ server {
     # ScrapRegosUserBot — payment / prices / admin server (port 3000, npm run server)
     # Bot admin React SPA is served by nginx from bot-admin-ui/dist (npm run bot-admin-ui:build).
     # Only /bot-admin/api, /auth, /rights-meta, and /mcp are proxied to Node.
+    # /internal/ is loopback-only MTProto owner traffic and must stay off the public host.
+
+    location /internal/ {
+        deny all;
+        return 404;
+    }
 
     location /api/orders/ {
         proxy_pass http://127.0.0.1:3000/api/orders/;

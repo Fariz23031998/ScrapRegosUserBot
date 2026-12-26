@@ -26,7 +26,8 @@ function classifyProbeResponse({ status, body, url }: Unchecked = {}) {
   const code = Number(status) || 0;
   const text = String(body ?? '');
   const href = String(url || '');
-  if (code === 401 || looksLikeLoginHtml(text, href)) return 'expired';
+  // Billing 1.29+ sb often answers a dead jar with empty HTTP 400.
+  if (code === 401 || code === 400 || looksLikeLoginHtml(text, href)) return 'expired';
   if (code < 200 || code >= 300) return 'error';
   try {
     JSON.parse(text);

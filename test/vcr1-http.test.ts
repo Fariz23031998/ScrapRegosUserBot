@@ -1,8 +1,37 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { looksLikeVcr1Login, readVcr1ApiText } from '../src/sync/vcr1-http';
+import {
+  looksLikeVcr1Login,
+  extractVcr1CsrfToken,
+  vcr1AjaxHeaders,
+  readVcr1ApiText,
+} from '../src/sync/vcr1-http';
 
 describe('vcr1 http session helpers', () => {
+  it('extracts CSRF token from meta or hidden input', () => {
+    assert.equal(
+      extractVcr1CsrfToken(
+        '<meta name="request-verification-token" content="meta-token-value" />'
+      ),
+      'meta-token-value'
+    );
+    assert.equal(
+      extractVcr1CsrfToken(
+        '<input name="__RequestVerificationToken" type="hidden" value="form-token-value" />'
+      ),
+      'form-token-value'
+    );
+    assert.equal(extractVcr1CsrfToken('<html></html>'), null);
+  });
+
+  it('adds X-CSRF-TOKEN for Billing 1.22 ajax posts', () => {
+    assert.deepEqual(vcr1AjaxHeaders('https://vcr1.regos.uz/Partners/Index', 'tok'), {
+      Referer: 'https://vcr1.regos.uz/Partners/Index',
+      'X-Requested-With': 'XMLHttpRequest',
+      'X-CSRF-TOKEN': 'tok',
+    });
+  });
+
   it('detects the legacy vcr1 login page', () => {
     assert.equal(
       looksLikeVcr1Login('<html>Войти через Regos ID</html>', 'https://vcr1.regos.uz/account/login'),

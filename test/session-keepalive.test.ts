@@ -21,7 +21,23 @@ describe('classifyProbeResponse', () => {
       'expired'
     );
     assert.equal(
+      classifyProbeResponse({
+        status: 200,
+        body: '<html>Вход в биллинг</html><div id="hosted-account-shell" data-login-page="true"></div>',
+        url: 'https://sb.regos.uz/Account/Login',
+      }),
+      'expired'
+    );
+    assert.equal(
       classifyThrownProbe(new Error('Partners/Get returned login/HTML (session expired)')),
+      'expired'
+    );
+  });
+
+  it('treats HTTP 400 as an expired session (Billing 1.29+ sb)', () => {
+    assert.equal(classifyProbeResponse({ status: 400, body: '', url: '' }), 'expired');
+    assert.equal(
+      classifyThrownProbe(new Error('Partners/Get failed with status 400 (session expired)')),
       'expired'
     );
   });

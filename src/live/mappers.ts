@@ -2,6 +2,9 @@ function partnerFromApiRow(row?: any) {
   return {
     id: row.id,
     name: row.name ?? '',
+    inn: row.inn ?? null,
+    company: row.company ?? null,
+    is_legal: row.is_legal ? 1 : 0,
     legal_status: row.legal_status ?? null,
     phone: row.phone ?? null,
     contacts: row.contacts ?? null,

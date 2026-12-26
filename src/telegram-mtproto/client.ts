@@ -25,8 +25,15 @@ const HELLO_SENTENCES = DEFAULT_HELLO_SENTENCES;
 
 const GREETING_DELAY_MS = 1500;
 
+const SESSION_INVALID_MESSAGE =
+  'TELEGRAM_MTPROTO_SESSION is invalid or unauthorized; run npm run telegram:login, update .env, then restart scrapregos-server and scrapregos-bot';
+
+const SESSION_DUPLICATED_MESSAGE =
+  'TELEGRAM_MTPROTO_SESSION was invalidated because the same auth key was used from more than one connection (AUTH_KEY_DUPLICATED). Run npm run telegram:login, update .env, then restart scrapregos-server and scrapregos-bot';
+
 let sharedClient: any = null;
 let connectingPromise: any = null;
+let sendChain: Promise<any> = Promise.resolve();
 
 function parseHelloSentences(raw?: any) {
   if (raw == null) return [];
@@ -67,13 +74,62 @@ function isTelegramMtprotoEnabled() {
   return process.env.ENABLE_TELEGRAM_MTPROTO?.trim() === '1' && isTelegramMtprotoConfigured();
 }
 
+function isTelegramMtprotoOwnerProcess() {
+  return process.env.TELEGRAM_MTPROTO_OWNER?.trim() === '1';
+}
+
 function formatPhoneForTelegram(phone?: any) {
   const digits = formatPhoneForSms(phone);
   if (!digits) return null;
   return `+${digits}`;
 }
 
-async function createConnectedClient() {
+function mtprotoErrorText(err?: any) {
+  return String(err?.errorMessage || err?.message || err || '');
+}
+
+function mapMtprotoError(err?: any) {
+  const text = mtprotoErrorText(err);
+  if (/AUTH_KEY_DUPLICATED/i.test(text)) {
+    return new Error(SESSION_DUPLICATED_MESSAGE);
+  }
+  if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|SESSION_EXPIRED|AUTH_KEY_INVALID/i.test(text)) {
+    return new Error(SESSION_INVALID_MESSAGE);
+  }
+  if (err instanceof Error) return err;
+  return new Error(text || 'Telegram MTProto request failed');
+}
+
+async function destroyClient(client?: any) {
+  if (!client) return;
+  try {
+    if (typeof client.disconnect === 'function') {
+      await client.disconnect();
+    }
+  } catch {
+    // ignore disconnect errors
+  }
+  try {
+    if (typeof client.destroy === 'function') {
+      await client.destroy();
+    }
+  } catch {
+    // ignore destroy errors
+  }
+}
+
+function enqueueSerializedSend(task?: any) {
+  const run = sendChain.then(task, task);
+  sendChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+async function createConnectedClient({
+  createClientFn,
+}: Unchecked = {}) {
   const { apiId, apiHash, session } = getApiCredentials();
   if (!Number.isInteger(apiId) || apiId <= 0 || !apiHash || !session) {
     throw new Error(
@@ -81,29 +137,53 @@ async function createConnectedClient() {
     );
   }
 
-  const client = new TelegramClient(new StringSession(session), apiId, apiHash, {
-    connectionRetries: 5,
-  });
+  const client = createClientFn
+    ? createClientFn({ apiId, apiHash, session })
+    : new TelegramClient(new StringSession(session), apiId, apiHash, {
+        connectionRetries: 5,
+        autoReconnect: false,
+      });
   if (typeof client.setLogLevel === 'function') {
     client.setLogLevel(LogLevel.ERROR);
   }
-  await client.connect();
 
-  if (!(await client.isUserAuthorized())) {
+  try {
+    await client.connect();
+
+    let authorized = false;
     try {
-      await client.disconnect();
-    } catch {
-      // ignore disconnect errors after auth failure
+      authorized = await client.isUserAuthorized();
+    } catch (err: any) {
+      throw mapMtprotoError(err);
     }
-    throw new Error(
-      'TELEGRAM_MTPROTO_SESSION is invalid or unauthorized; run npm run telegram:login'
-    );
-  }
 
-  return client;
+    if (!authorized) {
+      try {
+        await client.invoke(new Api.updates.GetState());
+      } catch (err: any) {
+        throw mapMtprotoError(err);
+      }
+      throw new Error(SESSION_INVALID_MESSAGE);
+    }
+
+    return client;
+  } catch (err: any) {
+    await destroyClient(client);
+    throw mapMtprotoError(err);
+  }
+}
+
+function assertMtprotoOwnerConnectionAllowed() {
+  if (isTelegramMtprotoOwnerProcess()) return;
+  if (process.env.TELEGRAM_MTPROTO_ALLOW_DIRECT?.trim() === '1') return;
+  throw new Error(
+    'Only scrapregos-server may open TELEGRAM_MTPROTO_SESSION. Other processes must send through the owner API.'
+  );
 }
 
 async function getClient() {
+  assertMtprotoOwnerConnectionAllowed();
+
   if (sharedClient?.connected) {
     return sharedClient;
   }
@@ -114,8 +194,10 @@ async function getClient() {
         sharedClient = client;
         return client;
       })
-      .catch((err: Error) => {
+      .catch(async (err: Error) => {
+        const stale = sharedClient;
         sharedClient = null;
+        await destroyClient(stale);
         throw err;
       })
       .finally(() => {
@@ -127,15 +209,18 @@ async function getClient() {
 }
 
 async function resetClient() {
+  const pending = connectingPromise;
+  connectingPromise = null;
+  if (pending) {
+    try {
+      await pending;
+    } catch {
+      // connect already failed and cleaned up
+    }
+  }
   const client = sharedClient;
   sharedClient = null;
-  connectingPromise = null;
-  if (!client) return;
-  try {
-    await client.disconnect();
-  } catch {
-    // ignore
-  }
+  await destroyClient(client);
 }
 
 async function resolveUserByPhone(client?: any, e164Phone?: any) {
@@ -199,47 +284,56 @@ async function sendTelegramByPhone(
     throw new Error('Message text is required');
   }
 
-  const client = await getClientFn();
-  const { user, method } = await resolveUserByPhoneFn(client, e164);
-  const peer = toInputPeerUser(user);
+  return enqueueSerializedSend(async () => {
+    const client = await getClientFn();
+    const { user, method } = await resolveUserByPhoneFn(client, e164);
+    const peer = toInputPeerUser(user);
 
-  let greeting: any = null;
-  if (withGreeting) {
-    greeting = pickRandomHelloFn();
-    // Greetings are plain text — disable Markdown/HTML parsing.
-    await client.sendMessage(peer, { message: greeting, parseMode: false });
-    await delayFn(greetingDelayMs);
-  }
+    let greeting: any = null;
+    if (withGreeting) {
+      greeting = pickRandomHelloFn();
+      // Greetings are plain text — disable Markdown/HTML parsing.
+      await client.sendMessage(peer, { message: greeting, parseMode: false });
+      await delayFn(greetingDelayMs);
+    }
 
-  await client.sendMessage(peer, {
-    message: String(text),
-    parseMode: parseMode == null ? false : parseMode,
+    await client.sendMessage(peer, {
+      message: String(text),
+      parseMode: parseMode == null ? false : parseMode,
+    });
+
+    const userId = user?.id != null ? String(user.id) : null;
+    const result: Unchecked = {
+      sent: true,
+      recipient: e164,
+      userId,
+      method,
+    };
+    if (greeting != null) {
+      result.greeting = greeting;
+    }
+    return result;
   });
-
-  const userId = user?.id != null ? String(user.id) : null;
-  const result: Unchecked = {
-    sent: true,
-    recipient: e164,
-    userId,
-    method,
-  };
-  if (greeting != null) {
-    result.greeting = greeting;
-  }
-  return result;
 }
 
 export {
   DEFAULT_HELLO_SENTENCES,
   HELLO_SENTENCES,
   GREETING_DELAY_MS,
+  SESSION_INVALID_MESSAGE,
+  SESSION_DUPLICATED_MESSAGE,
   parseHelloSentences,
   getHelloSentences,
   pickRandomHello,
   getApiCredentials,
   isTelegramMtprotoConfigured,
   isTelegramMtprotoEnabled,
+  isTelegramMtprotoOwnerProcess,
   formatPhoneForTelegram,
+  mapMtprotoError,
+  destroyClient,
+  assertMtprotoOwnerConnectionAllowed,
+  createConnectedClient,
   getClient,
   resetClient,
   resolveUserByPhone,

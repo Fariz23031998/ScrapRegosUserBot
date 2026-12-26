@@ -1,6 +1,6 @@
 import type { Unchecked } from '../types/unchecked';
 import { VCR1_BASE_URL } from './regos-auth';
-import { readVcr1ApiText } from './vcr1-http';
+import { getVcr1CsrfToken, readVcr1ApiText, vcr1AjaxHeaders } from './vcr1-http';
 
 const PARTNERS_GET_URL = `${VCR1_BASE_URL}/Partners/Get`;
 const PARTNERS_REFERER = `${VCR1_BASE_URL}/Partners/Index`;
@@ -11,13 +11,6 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 /** DataTables columns from Billing 1.22 Partners/Index (contacts/legal_status still returned in rows). */
 const COLUMNS = ['id', 'name', 'inn', 'phone', 'company', 'balance'];
 const ORDERABLE = [true, true, true, false, true, true];
-
-function vcr1AjaxHeaders(referer?: any) {
-  return {
-    Referer: referer,
-    'X-Requested-With': 'XMLHttpRequest',
-  };
-}
 
 function buildFormData({ draw, start, length, search = '' }: Unchecked) {
   const form: Unchecked = {
@@ -57,11 +50,12 @@ function assertPartnersResponse(payload?: any) {
 
 async function fetchVcr1PartnersPage(
   request: any,
-  { start = 0, length = DEFAULT_PAGE_SIZE, draw = 1, search = '' }: Unchecked = {}
+  { start = 0, length = DEFAULT_PAGE_SIZE, draw = 1, search = '', csrfToken }: Unchecked = {}
 ) {
+  const token = csrfToken || (await getVcr1CsrfToken(request, PARTNERS_REFERER));
   const response = await request.post(PARTNERS_GET_URL, {
     form: buildFormData({ draw, start, length, search }),
-    headers: vcr1AjaxHeaders(PARTNERS_REFERER),
+    headers: vcr1AjaxHeaders(PARTNERS_REFERER, token),
     timeout: DEFAULT_REQUEST_TIMEOUT_MS,
   });
 
@@ -70,11 +64,13 @@ async function fetchVcr1PartnersPage(
 }
 
 async function searchVcr1Partners(request: any, search: any, { pageSize = LIVE_PAGE_SIZE }: Unchecked = {}) {
+  const csrfToken = await getVcr1CsrfToken(request, PARTNERS_REFERER);
   const payload = await fetchVcr1PartnersPage(request, {
     start: 0,
     length: pageSize,
     draw: 1,
     search: search || '',
+    csrfToken,
   });
   return {
     rows: payload.data ?? [],
@@ -86,7 +82,14 @@ async function fetchAllVcr1Partners(
   request: any,
   { pageSize = DEFAULT_PAGE_SIZE, onPage, search = '' }: Unchecked = {}
 ) {
-  const first = await fetchVcr1PartnersPage(request, { start: 0, length: pageSize, draw: 1, search });
+  const csrfToken = await getVcr1CsrfToken(request, PARTNERS_REFERER);
+  const first = await fetchVcr1PartnersPage(request, {
+    start: 0,
+    length: pageSize,
+    draw: 1,
+    search,
+    csrfToken,
+  });
   const total = first.recordsFiltered ?? first.recordsTotal ?? first.data?.length ?? 0;
   const allRows = [...(first.data ?? [])];
 
@@ -100,7 +103,13 @@ async function fetchAllVcr1Partners(
 
   while (start < total) {
     pagesFetched += 1;
-    const next = await fetchVcr1PartnersPage(request, { start, length: pageSize, draw, search });
+    const next = await fetchVcr1PartnersPage(request, {
+      start,
+      length: pageSize,
+      draw,
+      search,
+      csrfToken,
+    });
     const batch = next.data ?? [];
     if (batch.length === 0) break;
 

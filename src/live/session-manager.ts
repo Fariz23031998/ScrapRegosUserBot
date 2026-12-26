@@ -15,7 +15,8 @@ const REFRESH_REUSE_MS = 20_000;
 const REFRESH_FAILURE_COOLDOWN_MS = 60_000;
 
 function isSessionExpiryMessage(message: string) {
-  return /401|login|session|unauthorized|html/i.test(message);
+  // Billing 1.29+ sb often answers a dead jar with empty HTTP 400 (not login HTML).
+  return /401|400|login|session|unauthorized|html/i.test(message);
 }
 
 /** vcr1 SSO can be dead while sb.regos.uz and EasyTrade are still usable. */
@@ -59,8 +60,14 @@ function withLock(map?: any, key?: any, fn?: any) {
 function looksLikeLoginHtml(text?: any, url?: any) {
   const body = String(text || '');
   const href = String(url || '');
-  if (/\/account\/login/i.test(href) || /auth\.regos\.uz/i.test(href)) return true;
+  if (/\/account\/login/i.test(href) || /auth\.regos\.uz/i.test(href) || /\/signin-regos/i.test(href)) {
+    return true;
+  }
   if (/войти через regos/i.test(body) && /login/i.test(body)) return true;
+  // Billing 1.29+ hosted Regos Account login (sb and vcr1).
+  if (/вход в биллинг/i.test(body)) return true;
+  if (/единый профиль regos/i.test(body)) return true;
+  if (/hosted-account-shell/i.test(body) && /data-login-page\s*=\s*["']true["']/i.test(body)) return true;
   if (body.includes('id_username') && href.includes('/login')) return true;
   return false;
 }

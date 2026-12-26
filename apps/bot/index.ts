@@ -24,6 +24,7 @@ import { startSessionKeepalive } from '../../src/live/session-keepalive';
 import { withHtml } from '../../src/bot/telegram-html';
 import { getVideoTimelineWorker } from '../../src/ai/video-timeline-worker';
 import { getChatFilesByIds } from '../../src/integrations/regos-crm';
+import { resetClient as resetMtprotoClient } from '../../src/telegram-mtproto/client';
 
 dotenv.config({ path: envPath() });
 
@@ -459,14 +460,22 @@ process.on('unhandledRejection', (reason?: any) => {
   console.error('[bot] unhandled rejection:', message);
 });
 
+async function shutdown(signal?: string) {
+  try {
+    sessionKeepalive.stop();
+    await resetMtprotoClient();
+    db.close();
+  } catch (err: any) {
+    console.error(`[bot] shutdown after ${signal || 'signal'} failed:`, err.message || err);
+  } finally {
+    process.exit(0);
+  }
+}
+
 process.on('SIGINT', () => {
-  sessionKeepalive.stop();
-  db.close();
-  process.exit(0);
+  void shutdown('SIGINT');
 });
 
 process.on('SIGTERM', () => {
-  sessionKeepalive.stop();
-  db.close();
-  process.exit(0);
+  void shutdown('SIGTERM');
 });

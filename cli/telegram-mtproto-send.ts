@@ -1,6 +1,7 @@
 import { envPath } from '../src/paths';
 import dotenv from 'dotenv';
 import { isTelegramMtprotoConfigured, sendTelegramByPhone, resetClient } from '../src/telegram-mtproto/client';
+import { sendTelegramFromCli } from '../src/telegram-mtproto/owner';
 
 'use strict';
 
@@ -29,7 +30,10 @@ async function main() {
 
   console.log(`Sending to ${phone}…`);
   try {
-    const result = await sendTelegramByPhone({ phone, text });
+    const result = await sendTelegramFromCli(
+      { phone, text },
+      { localSendFn: sendTelegramByPhone }
+    );
     console.log('Sent.');
     console.log(`recipient: ${result.recipient}`);
     console.log(`userId: ${result.userId}`);

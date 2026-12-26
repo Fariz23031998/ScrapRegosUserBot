@@ -1,6 +1,6 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_HELLO_SENTENCES, HELLO_SENTENCES, formatPhoneForTelegram, getHelloSentences, isTelegramMtprotoConfigured, isTelegramMtprotoEnabled, pickRandomHello, sendTelegramByPhone } from '../src/telegram-mtproto/client';
+import { DEFAULT_HELLO_SENTENCES, HELLO_SENTENCES, SESSION_DUPLICATED_MESSAGE, createConnectedClient, formatPhoneForTelegram, getClient, getHelloSentences, isTelegramMtprotoConfigured, isTelegramMtprotoEnabled, mapMtprotoError, pickRandomHello, sendTelegramByPhone } from '../src/telegram-mtproto/client';
 
 'use strict';
 
@@ -9,6 +9,8 @@ const MTPROTO_ENV = [
   'TELEGRAM_API_ID',
   'TELEGRAM_API_HASH',
   'TELEGRAM_MTPROTO_SESSION',
+  'TELEGRAM_MTPROTO_OWNER',
+  'TELEGRAM_MTPROTO_ALLOW_DIRECT',
   'HELLO_SENTENCES',
 ];
 
@@ -152,6 +154,76 @@ describe('Telegram MTProto client helpers', () => {
       }
     );
     assert.deepEqual(sent[0], { message: 'plain <b>text</b>', parseMode: false });
+  });
+
+  it('serializes concurrent sends on the owner client', async () => {
+    let current = 0;
+    let max = 0;
+    const fakeUser = { id: 42, accessHash: 99 };
+    const hooks = {
+      getClientFn: async () => ({
+        sendMessage: async () => {
+          current += 1;
+          max = Math.max(max, current);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          current -= 1;
+        },
+      }),
+      resolveUserByPhoneFn: async () => ({
+        user: fakeUser,
+        method: 'resolve_phone',
+      }),
+    };
+
+    await Promise.all([
+      sendTelegramByPhone({ phone: '998901112233', text: 'one' }, hooks),
+      sendTelegramByPhone({ phone: '998901112233', text: 'two' }, hooks),
+    ]);
+
+    assert.equal(max, 1);
+  });
+
+  it('disconnects the client when connect fails', async () => {
+    process.env.TELEGRAM_API_ID = '12345';
+    process.env.TELEGRAM_API_HASH = 'hash';
+    process.env.TELEGRAM_MTPROTO_SESSION = 'session';
+
+    let disconnected = 0;
+    let destroyed = 0;
+    await assert.rejects(
+      () =>
+        createConnectedClient({
+          createClientFn: () => ({
+            setLogLevel() {},
+            connect: async () => {
+              throw new Error('406: AUTH_KEY_DUPLICATED');
+            },
+            disconnect: async () => {
+              disconnected += 1;
+            },
+            destroy: async () => {
+              destroyed += 1;
+            },
+          }),
+        }),
+      (err: any) => err.message === SESSION_DUPLICATED_MESSAGE
+    );
+    assert.equal(disconnected, 1);
+    assert.equal(destroyed, 1);
+  });
+
+  it('refuses to open GramJS outside the owner process', async () => {
+    await assert.rejects(
+      () => getClient(),
+      /Only scrapregos-server may open TELEGRAM_MTPROTO_SESSION/
+    );
+  });
+
+  it('maps AUTH_KEY_DUPLICATED to a re-login instruction', () => {
+    assert.equal(
+      mapMtprotoError(new Error('406: AUTH_KEY_DUPLICATED')).message,
+      SESSION_DUPLICATED_MESSAGE
+    );
   });
 
   it('rejects invalid phone and empty text', async () => {

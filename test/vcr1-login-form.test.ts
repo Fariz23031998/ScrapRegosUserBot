@@ -85,6 +85,13 @@ describe('expired Regos sessions renew on the request', () => {
       'renew'
     );
     assert.equal(
+      regosSessionRecovery(new Error('Partners/Get failed with status 400 (session expired)'), {
+        refreshFailedAt,
+        now,
+      }),
+      'renew'
+    );
+    assert.equal(
       regosSessionRecovery(new Error('Partners/Get failed with status 500'), { refreshFailedAt, now }),
       'rethrow'
     );

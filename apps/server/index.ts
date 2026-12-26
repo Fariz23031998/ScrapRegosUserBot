@@ -22,8 +22,11 @@ import { sendVersionedHtmlFile } from '../../src/http/asset-cache';
 import { applyCors } from '../../src/http/cors';
 import { createAppBodyParsers, payloadTooLargeHandler } from '../../src/http/body-parser';
 import { createRegosTicketWebhookHandler, createRegosTicketWebhookRouter } from '../../src/integrations/regos-ticket-webhook';
+import { registerMtprotoInternalRoutes } from '../../src/telegram-mtproto/internal-api';
+import { resetClient as resetMtprotoClient } from '../../src/telegram-mtproto/client';
 
 dotenv.config({ path: envPath() });
+process.env.TELEGRAM_MTPROTO_OWNER = '1';
 
 const app = express();
 const db = openDb();
@@ -76,6 +79,8 @@ app.use(
 );
 
 app.use('/bot-admin', createBotAdminRouter(db));
+
+registerMtprotoInternalRoutes(app);
 
 app.get('/:orderId', (req: Request, res: Response, next: NextFunction) => {
   const orderId = String(req.params.orderId || '').trim();
@@ -244,16 +249,23 @@ server.listen(port, () => {
   }
 });
 
+async function shutdown(signal?: string) {
+  try {
+    paymeReconciler.stop();
+    taskReminderWorker.stop();
+    await resetMtprotoClient();
+    db.close();
+  } catch (err: any) {
+    console.error(`[server] shutdown after ${signal || 'signal'} failed:`, err.message || err);
+  } finally {
+    process.exit(0);
+  }
+}
+
 process.on('SIGINT', () => {
-  paymeReconciler.stop();
-  taskReminderWorker.stop();
-  db.close();
-  process.exit(0);
+  void shutdown('SIGINT');
 });
 
 process.on('SIGTERM', () => {
-  paymeReconciler.stop();
-  taskReminderWorker.stop();
-  db.close();
-  process.exit(0);
+  void shutdown('SIGTERM');
 });

@@ -51,14 +51,21 @@ function formatAmountUz(value?: any) {
 
 function formatLimitLine(limit?: any) {
   const parts: any[] = [];
+  // Billing 1.29 table uses Используется / Общий лимит; legacy used Всего / Фактически.
+  if (limit.actualRaw != null || limit.actual != null) {
+    parts.push(`Используется: ${limit.actualRaw ?? limit.actual}`);
+  }
   if (limit.totalRaw != null || limit.total != null) {
-    parts.push(`Всего: ${limit.totalRaw ?? limit.total}`);
+    parts.push(`Лимит: ${limit.totalRaw ?? limit.total}`);
   }
   if (limit.includedRaw != null || limit.included != null) {
     parts.push(`По тарифу: ${limit.includedRaw ?? limit.included}`);
   }
-  if (limit.actualRaw != null || limit.actual != null) {
-    parts.push(`Фактически: ${limit.actualRaw ?? limit.actual}`);
+  if (limit.additionalRaw != null || limit.additional != null) {
+    parts.push(`Дополнительно: ${limit.additionalRaw ?? limit.additional}`);
+  }
+  if (limit.remainingRaw != null || limit.remaining != null) {
+    parts.push(`Осталось: ${limit.remainingRaw ?? limit.remaining}`);
   }
   return `• ${limit.name}: ${parts.join(' / ') || '-'}`;
 }
@@ -72,8 +79,19 @@ function formatTariffInfoMessage(overview: any, calc: any, { apiLogin = null }: 
     lines.push(field('📦', 'Тариф', overview.tariff));
   }
   lines.push(field('✅', 'Статус', overview.status || '-'));
-  lines.push(field('📊', 'Используемый лимит', overview.usedLimit || '-'));
+  if (overview.paidUntil) {
+    lines.push(field('📅', 'Оплачено до', overview.paidUntil));
+  }
+  lines.push(field('📊', 'Средняя нагрузка', overview.usedLimit || '-'));
   lines.push(field('💰', 'Стоимость тарифа', overview.tariffCost || '-'));
+  if (overview.monthlyTariff || overview.monthlyServices) {
+    if (overview.monthlyTariff) {
+      lines.push(field('💵', 'Тариф за месяц', overview.monthlyTariff));
+    }
+    if (overview.monthlyServices) {
+      lines.push(field('🛠️', 'Услуги за месяц', overview.monthlyServices));
+    }
+  }
 
   lines.push('');
   lines.push(`📐 ${bold('Лимиты тарифа')}`);

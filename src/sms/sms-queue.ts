@@ -6,7 +6,8 @@ import { formatPhoneForSms, resolveSmsRecipientPhone, formatPaymentMessage, PAYM
 import { isGetSmsConfigured, isGetSmsEnabled, sendGetSms } from './getsms-client';
 import { isEskizConfigured, isEskizEnabled, sendEskiz } from './eskiz-client';
 import { SMS_PENDING_KEY, SMS_NEW_CHANNEL, SMS_JOB_TTL_SEC, isSmsGatewayEnabled, isRedisConfigured, getRedisClient, jobKey } from './redis-client';
-import { isTelegramMtprotoConfigured, isTelegramMtprotoEnabled, sendTelegramByPhone } from '../telegram-mtproto/client';
+import { isTelegramMtprotoConfigured, isTelegramMtprotoEnabled } from '../telegram-mtproto/client';
+import { sendTelegramPaymentMessage } from '../telegram-mtproto/owner';
 
 async function enqueueSmsJob(job?: any) {
   const redis = getRedisClient();
@@ -73,7 +74,7 @@ async function enqueueOrderPaymentSms(
     sendGetSmsFn = sendGetSms,
     sendEskizFn = sendEskiz,
     enqueueSmsJobFn = enqueueSmsJob,
-    sendTelegramByPhoneFn = sendTelegramByPhone,
+    sendTelegramByPhoneFn = sendTelegramPaymentMessage,
     logOrderEventFn = logOrderEvent,
   }: Unchecked = {}
 ) {

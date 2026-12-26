@@ -66,11 +66,11 @@ async function searchUser(query: any, db: Db = openDb()) {
         throw new Error(failures.join('; '));
       }
 
-      const partnersByPhone = looksLikePhone(normalized)
+      const sbFiltered = looksLikePhone(normalized)
         ? partners.filter((row?: any) => phonesMatch(row.phone, normalized))
-        : partners;
+        : partners.filter((row?: any) => String(row.inn || '').trim() === normalized);
 
-      for (const partner of partnersByPhone) {
+      for (const partner of sbFiltered) {
         if (looksLikePhone(normalized)) {
           results.push(await partnerSearchEntry(partner));
         } else {

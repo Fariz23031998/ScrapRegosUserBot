@@ -1,10 +1,12 @@
 import type { Unchecked } from '../types/unchecked';
 const PARTNER_ACCOUNTS_GET_URL = 'https://sb.regos.uz/PartnerAccounts/Get';
+const PARTNER_ACCOUNTS_INDEX_URL = 'https://sb.regos.uz/PartnerAccounts/Index';
 const DEFAULT_PAGE_SIZE = 100;
 const LIVE_PAGE_SIZE = 50;
 const DEFAULT_ACCOUNT_STATUS = 5;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 const PARTNER_ACCOUNTS_REFERER = 'https://sb.regos.uz/PartnerAccounts/Index';
+const SESSION_CHECK_TIMEOUT_MS = 15000;
 
 function regosAjaxHeaders(referer?: any) {
   return {
@@ -27,6 +29,19 @@ const COLUMNS = [
 ];
 const ORDERABLE = [true, true, true, false, true, false, true, true, false, false];
 
+function looksLikeSbLogin(text?: any, url?: any) {
+  const body = String(text || '');
+  const href = String(url || '');
+  if (/\/account\/login/i.test(href) || /auth\.regos\.uz/i.test(href) || /\/signin-regos/i.test(href)) {
+    return true;
+  }
+  if (/войти через regos/i.test(body)) return true;
+  if (/вход в биллинг/i.test(body)) return true;
+  if (/единый профиль regos/i.test(body)) return true;
+  if (/hosted-account-shell/i.test(body) && /data-login-page\s*=\s*["']true["']/i.test(body)) return true;
+  return false;
+}
+
 function buildFormData({
   draw,
   start,
@@ -42,7 +57,9 @@ function buildFormData({
     'search[regex]': 'false',
     'order[0][column]': '7',
     'order[0][dir]': 'desc',
-    additionalproperty: JSON.stringify([{ name: 'account_status', value: String(accountStatus) }]),
+    // Billing 1.29+ expects indexed additionalproperty (JSON string no longer filters).
+    'additionalproperty[0][name]': 'account_status',
+    'additionalproperty[0][value]': String(accountStatus),
   };
 
   COLUMNS.forEach((data?: any, index?: any) => {
@@ -55,6 +72,37 @@ function buildFormData({
   });
 
   return form;
+}
+
+async function readPartnerAccountsApiText(
+  request: any,
+  response: any,
+  label: any,
+  { timeout = SESSION_CHECK_TIMEOUT_MS }: Unchecked = {}
+) {
+  if (response.ok()) {
+    const text = await response.text();
+    if (text.trimStart().startsWith('<!') || looksLikeSbLogin(text, response.url?.())) {
+      throw new Error(`${label} returned login/HTML (session expired)`);
+    }
+    return text;
+  }
+
+  const status = Number(response.status?.() ?? response.status ?? 0);
+  if (status === 401 || status === 400) {
+    try {
+      const index = await request.get(PARTNER_ACCOUNTS_INDEX_URL, { timeout });
+      const body = await index.text();
+      if (looksLikeSbLogin(body, index.url())) {
+        throw new Error(`${label} returned login/HTML (session expired)`);
+      }
+    } catch (err: any) {
+      if (/session expired/i.test(String(err?.message || err))) throw err;
+    }
+    throw new Error(`${label} failed with status ${status} (session expired)`);
+  }
+
+  throw new Error(`${label} failed with status ${status || response.status()}`);
 }
 
 async function fetchPartnerAccountsPage(
@@ -73,14 +121,7 @@ async function fetchPartnerAccountsPage(
     timeout: DEFAULT_REQUEST_TIMEOUT_MS,
   });
 
-  if (!response.ok()) {
-    throw new Error(`PartnerAccounts/Get failed with status ${response.status()}`);
-  }
-
-  const text = await response.text();
-  if (text.trimStart().startsWith('<!')) {
-    throw new Error('PartnerAccounts/Get returned login/HTML (session expired)');
-  }
+  const text = await readPartnerAccountsApiText(request, response, 'PartnerAccounts/Get');
   return JSON.parse(text);
 }
 
@@ -143,14 +184,11 @@ async function fetchPartnerAccountsByPartnerPage(
     timeout: DEFAULT_REQUEST_TIMEOUT_MS,
   });
 
-  if (!response.ok()) {
-    throw new Error(`PartnerAccounts/Get for partner ${partnerId} failed with status ${response.status()}`);
-  }
-
-  const text = await response.text();
-  if (text.trimStart().startsWith('<!')) {
-    throw new Error('PartnerAccounts/Get returned login/HTML (session expired)');
-  }
+  const text = await readPartnerAccountsApiText(
+    request,
+    response,
+    `PartnerAccounts/Get for partner ${partnerId}`
+  );
   return JSON.parse(text);
 }
 
@@ -239,6 +277,8 @@ export {
   DEFAULT_PAGE_SIZE,
   LIVE_PAGE_SIZE,
   DEFAULT_ACCOUNT_STATUS,
+  COLUMNS,
+  buildFormData,
   fetchAllPartnerAccounts,
   fetchPartnerAccountsPage,
   searchPartnerAccounts,

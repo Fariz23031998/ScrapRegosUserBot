@@ -1,6 +1,6 @@
 import type { Unchecked } from '../types/unchecked';
 import { VCR1_BASE_URL } from './regos-auth';
-import { readVcr1ApiText } from './vcr1-http';
+import { getVcr1CsrfToken, readVcr1ApiText, vcr1AjaxHeaders } from './vcr1-http';
 
 const LICENSES_GET_URL = `${VCR1_BASE_URL}/Licenses/Get`;
 const LICENSES_REFERER = `${VCR1_BASE_URL}/Licenses/Index`;
@@ -25,13 +25,6 @@ const COLUMNS = [
   'id',
 ];
 const ORDERABLE = [true, true, true, true, true, false, false, true, true, true, true, true, true, false];
-
-function vcr1AjaxHeaders(referer?: any) {
-  return {
-    Referer: referer,
-    'X-Requested-With': 'XMLHttpRequest',
-  };
-}
 
 function buildFormData({ draw, start, length, search = '' }: Unchecked) {
   const form: Unchecked = {
@@ -69,11 +62,12 @@ function assertLicensesResponse(payload?: any) {
 
 async function fetchVcr1LicensesPage(
   request: any,
-  { start = 0, length = DEFAULT_PAGE_SIZE, draw = 1, search = '' }: Unchecked = {}
+  { start = 0, length = DEFAULT_PAGE_SIZE, draw = 1, search = '', csrfToken }: Unchecked = {}
 ) {
+  const token = csrfToken || (await getVcr1CsrfToken(request, LICENSES_REFERER));
   const response = await request.post(LICENSES_GET_URL, {
     form: buildFormData({ draw, start, length, search }),
-    headers: vcr1AjaxHeaders(LICENSES_REFERER),
+    headers: vcr1AjaxHeaders(LICENSES_REFERER, token),
     timeout: DEFAULT_REQUEST_TIMEOUT_MS,
   });
 
@@ -82,11 +76,13 @@ async function fetchVcr1LicensesPage(
 }
 
 async function searchVcr1Licenses(request: any, search: any, { pageSize = LIVE_PAGE_SIZE }: Unchecked = {}) {
+  const csrfToken = await getVcr1CsrfToken(request, LICENSES_REFERER);
   const payload = await fetchVcr1LicensesPage(request, {
     start: 0,
     length: pageSize,
     draw: 1,
     search: search || '',
+    csrfToken,
   });
   return {
     rows: payload.data ?? [],
@@ -98,7 +94,14 @@ async function fetchAllVcr1Licenses(
   request: any,
   { pageSize = DEFAULT_PAGE_SIZE, onPage, search = '' }: Unchecked = {}
 ) {
-  const first = await fetchVcr1LicensesPage(request, { start: 0, length: pageSize, draw: 1, search });
+  const csrfToken = await getVcr1CsrfToken(request, LICENSES_REFERER);
+  const first = await fetchVcr1LicensesPage(request, {
+    start: 0,
+    length: pageSize,
+    draw: 1,
+    search,
+    csrfToken,
+  });
   const total = first.recordsFiltered ?? first.recordsTotal ?? first.data?.length ?? 0;
   const allRows = [...(first.data ?? [])];
 
@@ -112,7 +115,13 @@ async function fetchAllVcr1Licenses(
 
   while (start < total) {
     pagesFetched += 1;
-    const next = await fetchVcr1LicensesPage(request, { start, length: pageSize, draw, search });
+    const next = await fetchVcr1LicensesPage(request, {
+      start,
+      length: pageSize,
+      draw,
+      search,
+      csrfToken,
+    });
     const batch = next.data ?? [];
     if (batch.length === 0) break;
 

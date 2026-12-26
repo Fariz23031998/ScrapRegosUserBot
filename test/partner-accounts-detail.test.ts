@@ -60,6 +60,70 @@ const SAMPLE_OVERVIEW_HTML = `
 </div>
 `;
 
+const SAMPLE_BILLING_129_HTML = `
+<header class="section-heading partner-heading">
+  <div><h1>Аккаунт DB500399-8KUAKP</h1>
+    <div class="partner-heading-meta">
+      <span class="badge positive">Активен</span>
+    </div>
+  </div>
+</header>
+<div class="partner-summary">
+  <section class="panel">
+    <span class="muted small">Абонентская плата, сум</span>
+    <strong class="partner-metric" id="account-subscription-total">209 000,00</strong>
+  </section>
+  <section class="panel">
+    <span class="muted small">Оплачено до</span>
+    <strong class="partner-metric">18.12.2026</strong>
+    <span class="small muted">Basic</span>
+  </section>
+  <section class="panel">
+    <span class="muted small">Средняя нагрузка за период</span>
+    <strong class="partner-metric ">729,37</strong>
+  </section>
+</div>
+<section id="overview" class="tab-pane active">
+  <section class="panel" id="account-tariff-details">
+    <h2 class="panel-title">Тариф</h2>
+    <dl class="partner-details">
+      <dt>Наименование</dt><dd>Basic</dd>
+      <dt>Расчётный период</dt><dd>1 мес.</dd>
+      <dt>Тариф за месяц</dt><dd>149 000,00</dd>
+      <dt>Услуги за месяц</dt><dd>60 000,00</dd>
+      <dt>Скидка</dt><dd>0 %</dd>
+      <dt>Итого за период, сум</dt><dd><strong>209 000,00</strong></dd>
+    </dl>
+  </section>
+  <section class="panel mt-4">
+    <h2 class="panel-title">Лимиты тарифа</h2>
+    <table id="account-limits-table">
+      <thead><tr><th>Параметр</th><th>Используется</th><th>Общий лимит</th><th>Осталось</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Количество предприятий</td>
+          <td>1</td>
+          <td>1</td>
+          <td>0</td>
+        </tr>
+        <tr>
+          <td>Количество касс</td>
+          <td>3</td>
+          <td>3<small class="muted">По тарифу: 1<span> · Дополнительно: 2</span></small></td>
+          <td>0</td>
+        </tr>
+        <tr>
+          <td>Место на диске под файлы, МБ</td>
+          <td>12</td>
+          <td>512</td>
+          <td>500</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</section>
+`;
+
 describe('parsePartnerAccountOverview', () => {
   it('parses KPIs, tariff name and limits from encoded Detail HTML', () => {
     const overview = parsePartnerAccountOverview(SAMPLE_OVERVIEW_HTML);
@@ -78,6 +142,33 @@ describe('parsePartnerAccountOverview', () => {
     const disk = overview.limits.find((row?: any) => row.key === 'diskMb');
     assert.ok(disk);
     assert.equal(disk.total, 512);
+  });
+
+  it('parses Billing 1.29 partner-details and limits table', () => {
+    const overview = parsePartnerAccountOverview(SAMPLE_BILLING_129_HTML);
+    assert.equal(overview.status, 'Активен');
+    assert.equal(overview.tariff, 'Basic');
+    assert.equal(overview.paidUntil, '18.12.2026');
+    assert.equal(overview.usedLimit, '729,37');
+    assert.equal(overview.tariffCost, '209 000,00');
+    assert.equal(overview.monthlyTariff, '149 000,00');
+    assert.equal(overview.monthlyServices, '60 000,00');
+    assert.equal(overview.limits.length, 3);
+
+    const cash = overview.limits.find((row?: any) => row.key === 'cashRegisters');
+    assert.ok(cash);
+    assert.equal(cash.actual, 3);
+    assert.equal(cash.total, 3);
+    assert.equal(cash.included, 1);
+    assert.equal(cash.additional, 2);
+    assert.equal(cash.remaining, 0);
+
+    const disk = overview.limits.find((row?: any) => row.key === 'diskMb');
+    assert.ok(disk);
+    assert.equal(disk.actual, 12);
+    assert.equal(disk.total, 512);
+    assert.equal(disk.included, 512);
+    assert.equal(disk.remaining, 500);
   });
 
   it('returns nulls/empty for unrelated HTML', () => {

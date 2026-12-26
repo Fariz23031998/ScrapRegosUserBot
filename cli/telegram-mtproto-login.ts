@@ -35,33 +35,52 @@ async function main() {
 
     const client = new TelegramClient(new StringSession(''), apiId, apiHash, {
       connectionRetries: 5,
+      autoReconnect: false,
     });
     if (typeof client.setLogLevel === 'function') {
       client.setLogLevel('error' as import('telegram/extensions/Logger').LogLevel);
     }
 
-    await client.start({
-      phoneNumber: async () => phone,
-      phoneCode: async () => (await rl.question('Login code from Telegram: ')).trim(),
-      password: async () => (await rl.question('2FA password (if enabled): ')).trim(),
-      onError: (err: Error) => console.error(err.message || String(err)),
-    });
+    try {
+      await client.start({
+        phoneNumber: async () => phone,
+        phoneCode: async () => (await rl.question('Login code from Telegram: ')).trim(),
+        password: async () => (await rl.question('2FA password (if enabled): ')).trim(),
+        onError: (err: Error) => console.error(err.message || String(err)),
+      });
 
-    const session = client.session.save();
-    const me = await client.getMe();
-    await client.disconnect();
+      const session = client.session.save();
+      const me = await client.getMe();
 
-    console.log('');
-    console.log('Login OK.');
-    if (me?.username) {
-      console.log(`Account: @${me.username}`);
-    } else if (me?.firstName) {
-      console.log(`Account: ${me.firstName}${me.lastName ? ` ${me.lastName}` : ''}`);
+      console.log('');
+      console.log('Login OK.');
+      if (me?.username) {
+        console.log(`Account: @${me.username}`);
+      } else if (me?.firstName) {
+        console.log(`Account: ${me.firstName}${me.lastName ? ` ${me.lastName}` : ''}`);
+      }
+      console.log('');
+      console.log('Add this to your project .env:');
+      console.log(`TELEGRAM_MTPROTO_SESSION=${session}`);
+      console.log('ENABLE_TELEGRAM_MTPROTO=1');
+      console.log('');
+      console.log('Then restart both services so only scrapregos-server owns the session:');
+      console.log('  sudo systemctl restart scrapregos-server');
+      console.log('  sudo systemctl restart scrapregos-bot');
+    } finally {
+      try {
+        await client.disconnect();
+      } catch {
+        // ignore disconnect errors after login
+      }
+      try {
+        if (typeof client.destroy === 'function') {
+          await client.destroy();
+        }
+      } catch {
+        // ignore destroy errors after login
+      }
     }
-    console.log('');
-    console.log('Add this to your project .env:');
-    console.log(`TELEGRAM_MTPROTO_SESSION=${session}`);
-    console.log('ENABLE_TELEGRAM_MTPROTO=1');
   } finally {
     rl.close();
   }
